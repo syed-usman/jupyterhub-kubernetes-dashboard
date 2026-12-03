@@ -4,9 +4,13 @@ metadata:
   name: {{ include "jhdash.fullname" . }}
   labels:
     {{- include "jhdash.labels" . | nindent 4 }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 {{- if .Values.rbac.create }}
 ---
-# Read-only access to the JupyterHub namespace. No secrets, no write verbs.
+# Read-only (list) access to the JupyterHub namespace. No secrets, no write verbs.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -16,13 +20,13 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [pods, persistentvolumeclaims, events]
-    verbs: [get, list]
+    verbs: [list]
   - apiGroups: [apps]
     resources: [deployments, daemonsets, statefulsets]
-    verbs: [get, list]
+    verbs: [list]
   - apiGroups: [metrics.k8s.io]
     resources: [pods]
-    verbs: [get, list]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -48,11 +52,17 @@ metadata:
     {{- include "jhdash.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
-    resources: [nodes, pods]
-    verbs: [get, list]
+    resources: [nodes]
+    verbs: [list]
+  {{- if .Values.rbac.allNamespacePods }}
+  # Pods in every namespace, to compute each node's requested resources.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  {{- end }}
   - apiGroups: [metrics.k8s.io]
     resources: [nodes]
-    verbs: [get, list]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

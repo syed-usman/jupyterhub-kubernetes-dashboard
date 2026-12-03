@@ -40,8 +40,11 @@ def main() -> None:
         create_app(),
         host=args.host,
         port=args.port,
+        # X-Forwarded-* decide the logged client IP and whether cookies are marked
+        # secure. Inside the cluster the NetworkPolicy only admits the hub's proxy, so
+        # "*" is the practical default; narrow it with FORWARDED_ALLOW_IPS.
         proxy_headers=True,
-        forwarded_allow_ips="*",
+        forwarded_allow_ips=os.environ.get("FORWARDED_ALLOW_IPS", "*"),
         log_level="warning",
     )
 

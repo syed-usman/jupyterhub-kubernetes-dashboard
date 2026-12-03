@@ -16,8 +16,8 @@ This is a young project. Security fixes go into the latest release only; upgrade
 
 These are the boundaries the project promises to keep. A way around any of them is a vulnerability:
 
-- **Read-only.** The dashboard's Kubernetes role allows only `get` and `list`, and it cannot read Secrets. Its hub token has only `list:users`, `read:users`, `read:servers` and `read:metrics`. It cannot start, stop or change anything.
-- **Who can see it.** Only users JupyterHub grants `access:services!service=<name>` (admins by default), further narrowed by `allowedUsers` / `allowedGroups`, can view the page or its API.
+- **Read-only.** The dashboard's Kubernetes roles allow only `list`, and it cannot read Secrets. Its hub token has only `list:users`, `read:users`, `read:servers` and `read:metrics`. It cannot start, stop or change anything.
+- **Who can see it.** Only users JupyterHub grants `access:services!service=<name>` (admins by default), further narrowed by `adminOnly`, `allowedUsers` and `allowedGroups`, can view the page or its API. Login is required by default everywhere except demo mode.
 - **No secrets in the browser.** The service's API token never reaches the browser, the logs or the page.
 - **No persistence.** History stays in memory; nothing is written to disk.
 

@@ -18,3 +18,20 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "jhdash.tokenKey" -}}
 {{- default (printf "hub.services.%s.apiToken" .Values.hub.serviceName) .Values.hub.tokenSecret.key -}}
 {{- end -}}
+
+{{- define "jhdash.baseUrl" -}}
+{{- $b := trimAll "/" .Values.hub.baseUrl -}}
+{{- if $b }}/{{ $b }}/{{ else }}/{{ end -}}
+{{- end -}}
+
+{{- define "jhdash.image" -}}
+{{- if .Values.image.digest -}}
+{{ .Values.image.repository }}@{{ .Values.image.digest }}
+{{- else -}}
+{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
+{{- end -}}
+{{- end -}}
+
+{{- define "jhdash.cookieSecretName" -}}
+{{- .Values.cookieSecret.existingSecret | default (include "jhdash.fullname" .) -}}
+{{- end -}}

@@ -22,7 +22,11 @@ STATIC_DIR = Path(__file__).parent / "static"
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     collector = Collector(settings)
-    auth = HubAuth(settings)
+
+    async def lookup(name: str) -> dict | None:
+        return await collector.hub.user(name) if collector.hub else None
+
+    auth = HubAuth(settings, lookup=None if settings.demo else lookup)
     base = settings.base_url
 
     @asynccontextmanager
@@ -30,6 +34,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await collector.start()
         otel.setup_metrics(collector)
         log.info("Serving on %s (auth=%s, demo=%s)", base, settings.auth, settings.demo)
+        if settings.auth == "none" and not settings.demo:
+            log.warning(
+                "DASHBOARD_AUTH=none: there is NO login. Anyone who can reach this service, "
+                "including through the JupyterHub proxy, sees every user's data."
+            )
         yield
         await collector.stop()
 
@@ -59,8 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return Response(body, media_type="application/json")
 
     @api.get("/me")
-    async def me(request: Request) -> dict:
-        user = auth.current_user(request) or {}
+    async def me(user: dict = Depends(auth.require_user)) -> dict:  # noqa: B008
         return {
             **user,
             "hub_url": settings.hub_public_prefix,
@@ -73,8 +81,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/healthz", include_in_schema=False)
     @app.get(f"{base}healthz", include_in_schema=False)
     async def healthz() -> JSONResponse:
-        ready = collector.snapshot is not None
-        return JSONResponse({"ok": ready}, status_code=200 if ready else 503)
+        # Fails before the first snapshot and when polling has stalled, so the kubelet
+        # restarts a stuck pod instead of it serving old data as if it were live.
+        if collector.snapshot is None:
+            return JSONResponse({"ok": False, "reason": "no snapshot yet"}, status_code=503)
+        if not settings.demo and collector.is_stale():
+            return JSONResponse({"ok": False, "reason": "data is stale"}, status_code=503)
+        return JSONResponse({"ok": True})
 
     @app.get(f"{base}oauth_callback", include_in_schema=False)
     async def oauth_callback(request: Request) -> Response:
@@ -85,8 +98,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get(base, include_in_schema=False)
     async def index(request: Request) -> Response:
-        if auth.current_user(request) is None:
-            return auth.login_redirect(str(request.url.path))
+        if await auth.authenticate(request) is None:
+            return auth.login_redirect(request, str(request.url.path))
         index_html = STATIC_DIR / "index.html"
         if not index_html.exists():
             return JSONResponse(

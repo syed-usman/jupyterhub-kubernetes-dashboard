@@ -26,7 +26,8 @@ export interface ServerInfo {
   server_name: string;
   admin: boolean;
   groups: string[];
-  state: "running" | "spawning" | "stopping";
+  /** orphaned: a user pod the hub has no server for (it still uses node capacity) */
+  state: "running" | "spawning" | "stopping" | "orphaned";
   started: string | null;
   last_activity: string | null;
   profile: string | null;
@@ -149,6 +150,8 @@ export interface HistoryPoint {
 export interface Me {
   name: string | null;
   auth: string;
+  admin?: boolean;
+  groups?: string[];
   hub_url?: string;
   poll_interval?: number;
   version?: string;

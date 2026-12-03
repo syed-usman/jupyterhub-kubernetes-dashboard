@@ -12,13 +12,12 @@ spec:
   policyTypes: [Ingress]
   ingress:
     # Browser traffic arrives through JupyterHub's proxy at /services/<name>/.
+    # (autohttps, when enabled, forwards to the proxy, not to services.)
     - from:
         - podSelector:
             matchLabels:
+              app: jupyterhub
               component: proxy
-        - podSelector:
-            matchLabels:
-              component: autohttps
       ports:
         - port: http
     {{- with .Values.networkPolicy.extraIngress }}

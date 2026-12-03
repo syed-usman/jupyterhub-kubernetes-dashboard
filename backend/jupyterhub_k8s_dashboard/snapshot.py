@@ -8,6 +8,7 @@ containers of the image-puller DaemonSet.
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
@@ -32,6 +33,8 @@ from .models import (
     Status,
     VolumeInfo,
 )
+
+log = logging.getLogger(__name__)
 
 SINGLEUSER = "singleuser-server"
 PLACEHOLDER = "user-placeholder"
@@ -92,12 +95,23 @@ def _ts(value: Any) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
-def cpu(q: Any) -> float | None:
-    return None if q in (None, "") else float(parse_quantity(str(q)))
+_bad_quantities: set[str] = set()
 
 
-def mem(q: Any) -> float | None:
-    return None if q in (None, "") else float(parse_quantity(str(q)))
+def quantity(q: Any) -> float | None:
+    """A Kubernetes quantity as a float; None (logged once) if it can't be parsed."""
+    if q in (None, ""):
+        return None
+    try:
+        return float(parse_quantity(str(q)))
+    except (ValueError, TypeError, ArithmeticError):
+        if str(q) not in _bad_quantities:
+            _bad_quantities.add(str(q))
+            log.warning("Ignoring unparseable quantity %r", q)
+        return None
+
+
+cpu = mem = quantity
 
 
 def _sum(values: Iterable[float | None]) -> float | None:
@@ -162,6 +176,37 @@ def pod_resources(pod: dict) -> tuple[Resources, Resources]:
         ),
     )
     return req, lim
+
+
+def _requests(c: dict) -> tuple[float, float]:
+    r = (c.get("resources") or {}).get("requests") or {}
+    return cpu(r.get("cpu")) or 0.0, mem(r.get("memory")) or 0.0
+
+
+def pod_effective_requests(pod: dict) -> Resources:
+    """What the scheduler reserves on the node for this pod.
+
+    max(sum(app containers) + sum(sidecars), the peak during init) + pod overhead, where
+    sidecars are init containers with ``restartPolicy: Always`` and the peak during init
+    is each regular init container plus the sidecars started before it.
+    """
+    spec = pod.get("spec") or {}
+    totals = []
+    for i in (0, 1):
+        app = sum(_requests(c)[i] for c in spec.get("containers") or [])
+        sidecars = 0.0
+        init_peak = 0.0
+        for c in spec.get("initContainers") or []:
+            r = _requests(c)[i]
+            if c.get("restartPolicy") == "Always":
+                sidecars += r
+                init_peak = max(init_peak, sidecars)
+            else:
+                init_peak = max(init_peak, sidecars + r)
+        overhead = spec.get("overhead") or {}
+        extra = (cpu if i == 0 else mem)(overhead.get("cpu" if i == 0 else "memory")) or 0.0
+        totals.append(max(app + sidecars, init_peak) + extra)
+    return Resources(cpu=totals[0], memory=totals[1])
 
 
 def pod_info(pod: dict, usage: dict[str, Resources]) -> PodInfo:
@@ -321,8 +366,7 @@ def build_nodes(raw: ClusterRaw) -> list[NodeInfo]:
         node = (p.get("spec") or {}).get("nodeName")
         if not node or _is_terminated(p):
             continue
-        req, _ = pod_resources(p)
-        requested[node].append(req)
+        requested[node].append(pod_effective_requests(p))
         counts[node]["total"] += 1
         comp = _labels(p).get("component")
         if comp == SINGLEUSER:
@@ -448,21 +492,48 @@ def build_volumes(raw: ClusterRaw, hub_users: set[str] | None) -> list[VolumeInf
     return sorted(out, key=lambda v: (v.user is None, v.user or v.name))
 
 
+def _pod_claims(pod: dict) -> list[str]:
+    return [
+        claim
+        for v in (pod.get("spec") or {}).get("volumes") or []
+        if (claim := (v.get("persistentVolumeClaim") or {}).get("claimName"))
+    ]
+
+
 def build_servers(
     raw: ClusterRaw,
     hub_users: list[dict] | None,
     usage: dict[str, Resources],
     volumes: list[VolumeInfo],
+    hub_user_names: set[str] | None = None,
 ) -> list[ServerInfo]:
+    """User servers as the hub sees them, plus user pods the hub does not know about.
+
+    ``hub_users`` may be only the users with active servers; ``hub_user_names`` is the
+    full set of names (used to resolve escaped username labels on old pods).
+    """
+    known = hub_user_names or {u["name"] for u in hub_users or []}
     pods: dict[tuple[str, str], dict] = {}
     for p in raw.pods:
         if _labels(p).get("component") != SINGLEUSER or _is_terminated(p):
             continue
         ann = _annotations(p)
-        user = ann.get(USERNAME_KEY) or _labels(p).get(USERNAME_KEY)
-        if user:
-            pods[(user, ann.get(SERVERNAME_KEY, ""))] = p
-    volume_by_user = {v.user: v.name for v in volumes if v.user}
+        user = ann.get(USERNAME_KEY)
+        if not user:
+            # Labels hold an escaped name; trust one only if it is a real hub user.
+            label = _labels(p).get(USERNAME_KEY)
+            user = label if label in known else None
+        user = user or _meta(p).get("name", "?")
+        pods[(user, ann.get(SERVERNAME_KEY, ""))] = p
+    user_volumes = {v.name for v in volumes if v.user}
+    default_volume = {v.user: v.name for v in volumes if v.user}
+
+    def volume_for(user: str, sname: str, pod: dict | None) -> str | None:
+        if pod is not None:
+            claims = [c for c in _pod_claims(pod) if c in user_volumes]
+            if claims:
+                return claims[0]
+        return default_volume.get(user) if not sname else None
 
     out: list[ServerInfo] = []
     if hub_users is None:
@@ -476,35 +547,55 @@ def build_servers(
                     state="running" if info.ready else "spawning",
                     started=info.created,
                     pod=info,
-                    volume=volume_by_user.get(user),
+                    volume=volume_for(user, sname, p),
                 )
             )
-    else:
-        for u in hub_users:
-            for sname, s in (u.get("servers") or {}).items():
-                pending = s.get("pending")
-                if pending == "stop":
-                    state = "stopping"
-                elif pending == "spawn" or not s.get("ready"):
-                    state = "spawning"
-                else:
-                    state = "running"
-                pod = pods.get((u["name"], sname or ""))
-                options = s.get("user_options") or {}
-                out.append(
-                    ServerInfo(
-                        user=u["name"],
-                        server_name=sname or "",
-                        admin=bool(u.get("admin")),
-                        groups=list(u.get("groups") or []),
-                        state=state,
-                        started=_ts(s.get("started")),
-                        last_activity=_ts(s.get("last_activity")) or _ts(u.get("last_activity")),
-                        profile=options.get("profile") or options.get("profile_slug"),
-                        pod=pod_info(pod, usage) if pod else None,
-                        volume=volume_by_user.get(u["name"]),
-                    )
+        return sorted(out, key=lambda s: (s.user, s.server_name))
+
+    matched: set[tuple[str, str]] = set()
+    for u in hub_users:
+        for sname, s in (u.get("servers") or {}).items():
+            pending = s.get("pending")
+            if pending == "stop":
+                state = "stopping"
+            elif pending == "spawn" or not s.get("ready"):
+                state = "spawning"
+            else:
+                state = "running"
+            key = (u["name"], sname or "")
+            matched.add(key)
+            pod = pods.get(key)
+            options = s.get("user_options") or {}
+            out.append(
+                ServerInfo(
+                    user=u["name"],
+                    server_name=sname or "",
+                    admin=bool(u.get("admin")),
+                    groups=list(u.get("groups") or []),
+                    state=state,
+                    started=_ts(s.get("started")),
+                    last_activity=_ts(s.get("last_activity")) or _ts(u.get("last_activity")),
+                    profile=options.get("profile") or options.get("profile_slug"),
+                    pod=pod_info(pod, usage) if pod else None,
+                    volume=volume_for(u["name"], sname or "", pod),
                 )
+            )
+    # Pods the hub has no server for: left behind by a failed stop or a hub that lost
+    # its state. They still hold node capacity.
+    for key, p in pods.items():
+        if key in matched:
+            continue
+        info = pod_info(p, usage)
+        out.append(
+            ServerInfo(
+                user=key[0],
+                server_name=key[1],
+                state="orphaned",
+                started=info.created,
+                pod=info,
+                volume=volume_for(key[0], key[1], p),
+            )
+        )
     return sorted(out, key=lambda s: (s.user, s.server_name))
 
 
@@ -547,7 +638,7 @@ def _chart_info(raw: ClusterRaw) -> tuple[str | None, str | None]:
     labels = _labels(hub)
     release = labels.get("release") or labels.get("app.kubernetes.io/instance")
     chart = labels.get("chart") or labels.get("helm.sh/chart") or ""
-    version = chart.rsplit("-", 1)[-1] if chart.startswith("jupyterhub-") else None
+    version = chart.removeprefix("jupyterhub-") if chart.startswith("jupyterhub-") else None
     return release, version
 
 
@@ -562,12 +653,30 @@ def build_snapshot(
     sources: dict[str, SourceStatus],
     event_window_minutes: int = 120,
     now: datetime | None = None,
+    hub_user_names: set[str] | None = None,
 ) -> Snapshot:
+    """Join everything into one snapshot.
+
+    ``hub_users`` are user models with their servers (all users, or only those with
+    active servers); ``hub_user_names`` is every user the hub has, if known separately.
+    """
     now = now or datetime.now(UTC)
     usage = _metrics_usage(raw.pod_metrics)
     nodes = build_nodes(raw)
-    names = {u["name"] for u in hub_users} if hub_users is not None else None
+    names = None
+    if hub_users is not None:
+        names = (hub_user_names or set()) | {u["name"] for u in hub_users}
     volumes = build_volumes(raw, names)
+    sources = dict(sources)
+    if (
+        hub_users
+        and not any("servers" in u for u in hub_users)
+        and any(_labels(p).get("component") == SINGLEUSER for p in raw.pods)
+    ):
+        sources["hub_api"] = SourceStatus(
+            ok=False,
+            error="The hub returned users without servers: the service token needs read:servers",
+        )
     release, chart_version = _chart_info(raw)
     return Snapshot(
         generated_at=now,
@@ -580,8 +689,8 @@ def build_snapshot(
             cull_timeout=cull_timeout,
         ),
         sources=sources,
-        total_users=len(hub_users) if hub_users is not None else None,
-        servers=build_servers(raw, hub_users, usage, volumes),
+        total_users=len(names) if names is not None else None,
+        servers=build_servers(raw, hub_users, usage, volumes, names),
         components=build_components(raw, usage),
         nodes=nodes,
         image_pull=build_image_pull(raw, nodes),

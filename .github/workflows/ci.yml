@@ -4,7 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call: # the release workflow runs these checks before publishing
 
+permissions:
+  contents: read
+
+# Actions are pinned to commit SHAs (the tag is in the comment); Dependabot updates them.
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -12,8 +17,8 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv venv -p 3.13 && uv pip install -e '.[dev,otel]'
       - run: .venv/bin/ruff check . && .venv/bin/ruff format --check .
       - run: .venv/bin/pytest -q
@@ -24,31 +29,47 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - run: npm test
       - run: npm run build
 
   chart:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
       - run: helm lint charts/jupyterhub-dashboard
-      - run: helm template test charts/jupyterhub-dashboard --namespace jhub > /dev/null
+      - name: Render with defaults and with the main options
+        run: |
+          helm template test charts/jupyterhub-dashboard --namespace jhub > /dev/null
+          helm template test charts/jupyterhub-dashboard --namespace jhub \
+            --set hub.baseUrl=/jupyter --set cookieSecret.existingSecret=mine \
+            --set rbac.allNamespacePods=false --set image.digest=sha256:0 > /dev/null
+          helm template test charts/jupyterhub-dashboard --namespace jhub \
+            --set rbac.create=false --set networkPolicy.enabled=false > /dev/null
 
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: false
+          load: true
+          tags: dashboard:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Smoke test the image in demo mode
+        run: |
+          docker run -d --name dash -p 8000:8000 -e DEMO=true dashboard:ci
+          for i in $(seq 30); do curl -fsS localhost:8000/healthz && break; sleep 1; done
+          curl -fsS localhost:8000/api/snapshot | python3 -c 'import json,sys; assert json.load(sys.stdin)["servers"]'
+          docker rm -f dash

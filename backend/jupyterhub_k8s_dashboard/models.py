@@ -50,7 +50,8 @@ class ServerInfo(BaseModel):
     server_name: str = ""
     admin: bool = False
     groups: list[str] = Field(default_factory=list)
-    state: Literal["running", "spawning", "stopping"]
+    # orphaned: a user pod the hub has no server for (failed stop, hub lost its state)
+    state: Literal["running", "spawning", "stopping", "orphaned"]
     started: datetime | None = None
     last_activity: datetime | None = None
     profile: str | None = None
@@ -103,7 +104,9 @@ class ImagePullStatus(BaseModel):
 class SpawnStats(BaseModel):
     """From the hub's jupyterhub_server_spawn_duration_seconds histogram (since hub start)."""
 
-    buckets: list[tuple[float, int]]  # (upper bound seconds, non-cumulative count), successes
+    # (upper bound seconds, non-cumulative count) for successes. The last bound is +Inf,
+    # which JSON serialises as null; the frontend types it as `number | null`.
+    buckets: list[tuple[float, int]]
     success: int = 0
     failure: int = 0
     p50: float | None = None

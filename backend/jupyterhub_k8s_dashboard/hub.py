@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from prometheus_client.parser import text_string_to_metric_families
@@ -36,14 +37,21 @@ class HubClient:
         r.raise_for_status()
         return r.json().get("version")
 
-    async def users(self, page_size: int = 200) -> list[dict[str, Any]]:
-        """All users, following JupyterHub's pagination (hub >= 2.0)."""
+    async def users(self, page_size: int = 200, state: str | None = None) -> list[dict[str, Any]]:
+        """Users, following JupyterHub's pagination (hub >= 2.0).
+
+        ``state="active"`` returns only users with a running or pending server, which is
+        all a poll needs for the server list and is much cheaper on large hubs.
+        """
         users: list[dict[str, Any]] = []
         offset = 0
         while True:
+            params: dict[str, Any] = {"offset": offset, "limit": page_size}
+            if state:
+                params["state"] = state
             r = await self._client.get(
                 f"{self.api_url}/users",
-                params={"offset": offset, "limit": page_size},
+                params=params,
                 headers={"Accept": "application/jupyterhub-pagination+json"},
             )
             r.raise_for_status()
@@ -55,6 +63,14 @@ class HubClient:
             if not nxt:
                 return users
             offset = nxt["offset"]
+
+    async def user(self, name: str) -> dict[str, Any] | None:
+        """One user's model, or None if the hub no longer has that user."""
+        r = await self._client.get(f"{self.api_url}/users/{quote(name, safe='')}")
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.json()
 
     async def metrics_text(self) -> str:
         r = await self._client.get(f"{self.base_url}/metrics")

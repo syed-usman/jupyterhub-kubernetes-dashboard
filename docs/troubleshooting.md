@@ -5,7 +5,7 @@ Start with two things:
 - **The status lights** in the top-right of the page: *Kubernetes*, *Hub API*, *Hub metrics* and *metrics-server*. A red light means that source failed on the last poll; hover it to see the error. The rest of the page keeps working with whatever sources are up.
 - **The logs:** `kubectl -n <namespace> logs deploy/jupyterhub-dashboard`. Add `LOG_LEVEL=DEBUG` through `extraEnv` for more detail.
 
-`kubectl -n <namespace> get pods -l app.kubernetes.io/name=jupyterhub-dashboard` should show one pod, `1/1 Running`. The readiness probe (`/healthz`) stays at 503 until the first snapshot has been collected, which normally takes one poll.
+`kubectl -n <namespace> get pods -l app.kubernetes.io/name=jupyterhub-dashboard` should show one pod, `1/1 Running`. `/healthz` answers 503 until the first snapshot has been collected (normally one poll), and again if polling stalls, so Kubernetes restarts a stuck pod instead of letting it serve old data.
 
 ## 404 on `/services/dashboard/`
 
@@ -17,7 +17,7 @@ The hub knows the service but can't reach the pod.
 
 - The `url` under `hub.services.dashboard` must point at the dashboard's Service: `http://jupyterhub-dashboard:8000` by default. If you changed `fullnameOverride` or `service.port`, change the URL too.
 - The dashboard must be in the **same namespace** as the hub.
-- If you run a NetworkPolicy controller and route traffic through something other than the Z2JH proxy or autohttps (for example an ingress controller straight to the service), allow it with `networkPolicy.extraIngress`.
+- If you run a NetworkPolicy controller and route traffic through something other than the Z2JH proxy (for example an ingress controller straight to the service), allow it with `networkPolicy.extraIngress`.
 
 ## The pod crash-loops or logs a token error
 
@@ -36,33 +36,35 @@ The hub would not issue a token for this user. The user needs `access:services!s
 
 ## "You are not allowed to use this dashboard" (403)
 
-JupyterHub allowed the login, but the user is not in the chart's `allowedUsers` or `allowedGroups`. These lists are checked at login only, and a session lasts up to 12 hours.
+JupyterHub allowed the login, but the user is not in the chart's `allowedUsers` or `allowedGroups`, or `adminOnly` is set and the user is not a hub admin. These rules are checked on every request; group and admin changes in the hub are picked up within 5 minutes.
 
 ## "OAuth state mismatch; try again" (400)
 
 The login started and finished in different browser sessions: a second tab, an expired state cookie, or cookies blocked for the hub's domain. Close extra tabs and open `/services/dashboard/` again.
 
-## The login redirect goes to the wrong path
+## The login redirect goes to the wrong path, or 404 under a hub path
 
-If your hub runs under a non-root `hub.baseUrl` (for example `/jupyter/`), the dashboard needs to know the hub's public path for the OAuth redirect. Set it through `extraEnv`:
+If your hub runs under a path (`hub.baseUrl: /jupyter/` in Z2JH), set the same value in the dashboard chart:
 
-```yaml
-extraEnv:
-  - name: JUPYTERHUB_BASE_URL_HUB
-    value: /jupyter/hub/
+```sh
+helm upgrade jupyterhub-dashboard oci://ghcr.io/syed-usman/charts/jupyterhub-dashboard -n <namespace> \
+  --reuse-values --set hub.baseUrl=/jupyter/
 ```
 
-The chart does not yet set the service prefix for a non-root base URL either; follow the project's issue tracker for full support.
+The dashboard is then served at `/jupyter/services/dashboard/` and sends logins to `/jupyter/hub/`.
 
 ## Everyone gets logged out after every Argo CD or Flux sync
 
-The chart generates a cookie-signing secret with Helm's `lookup`, which returns nothing under `helm template`-based tools, so each sync makes a new secret and restarts the pod. Until the chart supports supplying your own secret, set one explicitly:
+The chart generates a cookie-signing secret with Helm's `lookup`, which returns nothing under tools that render charts without cluster access, so each sync can produce a new key. Create the Secret yourself and point the chart at it:
+
+```sh
+kubectl -n <namespace> create secret generic dashboard-cookie \
+  --from-literal=cookie-secret="$(openssl rand -hex 32)"
+```
 
 ```yaml
-extraEnv:
-  - name: DASHBOARD_COOKIE_SECRET
-    valueFrom:
-      secretKeyRef: {name: my-dashboard-cookie, key: secret}
+cookieSecret:
+  existingSecret: dashboard-cookie
 ```
 
 ## Hub API light is red
@@ -83,17 +85,19 @@ Install [metrics-server](https://github.com/kubernetes-sigs/metrics-server). Mos
 
 The dashboard needs `rbac.clusterWide: true` (the default) to read nodes and node metrics. If your cluster policy forbids ClusterRoles, node panels stay empty and everything namespaced still works.
 
-## A user server is missing from the list
+## A server shows "not known to the hub"
 
-The server list comes from the hub API. A user pod that the hub no longer tracks, for example after the hub lost its state or a stop failed, is not shown, although it still uses node capacity. Check with `kubectl -n <namespace> get pods -l component=singleuser-server`.
+The pod exists in Kubernetes, but the hub has no server for it: a stop that failed half-way, or a hub that lost its database. It still uses node capacity. Check it with `kubectl -n <namespace> describe pod <name>` and delete it if it should not be running.
+
+If **every** server disappears while pods are running, and the Hub API light says the token needs `read:servers`, add that scope to the dashboard's role in your Z2JH config.
 
 ## Idle bars or "culled soon" warnings look wrong
 
-Set the chart's `cullTimeout` to the same value as `cull.timeout` in your Z2JH config.
+Set the chart's `cullTimeout` to the same value as `cull.timeout` in your Z2JH config, or `0` if culling is off.
 
 ## The page says data is stale
 
-The page warns when the last snapshot is more than a minute old. Look at the logs for errors from the Kubernetes or hub API; a slow or unreachable API server is the usual cause. Restarting the pod (`kubectl rollout restart deploy/jupyterhub-dashboard`) resumes collection.
+The page warns when the last snapshot is more than a minute old. Look at the logs for errors from the Kubernetes or hub API; a slow or unreachable API server is the usual cause. Each Kubernetes call times out after `K8S_REQUEST_TIMEOUT` seconds and a stuck poll is abandoned, so collection resumes on its own once the API answers; if it stays stuck, the failing health check makes Kubernetes restart the pod.
 
 ## Local development: kube-proxy fails with "too many open files"
 

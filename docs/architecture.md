@@ -31,8 +31,8 @@ flowchart LR
 | `config.py` | `Settings`, read from environment variables (see below). |
 | `app.py` | `create_app()`: the FastAPI app, routes, static files, `/healthz`. |
 | `collector.py` | The poll loop. Every `POLL_INTERVAL` seconds it fetches all sources in parallel, builds a snapshot, appends a history point, and records per-source status. |
-| `k8s.py` | `fetch_cluster()`: list calls against the Kubernetes API (the client is synchronous and runs in a worker thread). Failures are recorded per resource, not raised. |
-| `hub.py` | `HubClient`: paginated `/users` with server models, `/metrics`, and the hub version. `parse_hub_metrics()` turns Prometheus text into spawn statistics. |
+| `k8s.py` | `ClusterReader`: one long-lived API client making paged, time-limited list calls (synchronous, run in a worker thread). Pods from other namespaces are reduced to node, phase and requests (`slim_pod`). Failures are recorded per resource, not raised. |
+| `hub.py` | `HubClient`: paginated `/users` (optionally `state=active`), single-user lookups, `/metrics`, and the hub version. `parse_hub_metrics()` turns Prometheus text into spawn statistics. |
 | `snapshot.py` | Pure functions that turn raw objects into the data model. Almost all domain logic lives here: Kubernetes quantity parsing, Z2JH component detection, node pools and requests, image-puller coverage, orphaned volumes, server state and idle time. |
 | `models.py` | Pydantic models for the snapshot and history. Mirrored by `frontend/src/types.ts`. |
 | `auth.py` | `HubAuth`: JupyterHub OAuth code flow, signed state cookie, signed session cookie, optional user and group allow-lists. |
@@ -41,11 +41,11 @@ flowchart LR
 
 ### One poll
 
-1. `Collector._collect` runs three things concurrently:
-   - `k8s.fetch_cluster`: pods, PVCs, events, Deployments, DaemonSets and StatefulSets in the hub namespace; nodes and pods cluster-wide (if allowed); pod and node metrics from `metrics.k8s.io`; the server version.
-   - `HubClient.users()`: every user with their servers, activity and profile.
-   - `HubClient` metrics: the hub's `/metrics`, parsed for the spawn-duration histogram and failures.
-2. `snapshot.build_snapshot` joins them. User pods are matched to hub users by the `hub.jupyter.org/username` annotation. Volumes are matched the same way and flagged as orphaned when the hub no longer has that user. Chart components are recognised by their `component` label, node pools by `hub.jupyter.org/node-purpose`, and the images each user node should have come from the init containers of the `continuous-image-puller` DaemonSet.
+1. `Collector._collect` runs three things concurrently, the whole poll bounded by a timeout:
+   - `ClusterReader.fetch`: pods, PVCs, events, Deployments, DaemonSets and StatefulSets in the hub namespace; nodes and active pods cluster-wide (if allowed); pod and node metrics from `metrics.k8s.io`; the server version.
+   - Hub users: those with active servers on every poll, and every user every `FULL_USER_LIST_EVERY` polls (for totals and orphaned volumes).
+   - The hub's `/metrics`, parsed for the spawn-duration histogram and failures.
+2. `snapshot.build_snapshot` joins them. User pods are matched to hub servers by the `hub.jupyter.org/username` and `servername` annotations; pods with no matching hub server are listed as `orphaned`. Volumes are matched by annotation and flagged as orphaned when the hub no longer has that user. Node requests follow the scheduler's formula (containers, init containers, sidecars and pod overhead). Chart components are recognised by their `component` label, node pools by `hub.jupyter.org/node-purpose`, and the images each user node should have come from the init containers of the `continuous-image-puller` DaemonSet.
 3. The snapshot replaces the previous one, and a small `HistoryPoint` (server counts, requested and used CPU and memory) is appended to a bounded deque of `HISTORY_HOURS × 3600 / POLL_INTERVAL` entries.
 4. If OpenTelemetry is on, observable gauges read from the latest snapshot when the exporter collects.
 
@@ -63,7 +63,7 @@ All paths are relative to the service prefix (`/services/<name>/`).
 | `api/history` | session | `HistoryPoint[]` |
 | `api/me` | session | the logged-in user and the dashboard version |
 | `oauth_callback` | | OAuth redirect target |
-| `healthz` (also at `/healthz`) | none | `{"ok": true}` once a snapshot exists, otherwise 503 |
+| `healthz` (also at `/healthz`) | none | `{"ok": true}` while data is fresh; 503 before the first snapshot or when polling has stalled |
 
 ### Authentication
 
@@ -71,9 +71,10 @@ With `DASHBOARD_AUTH=jupyterhub` the dashboard is a standard JupyterHub OAuth cl
 
 1. An unauthenticated request to `/` redirects to `{hub}/api/oauth2/authorize` with a random `state` kept in a signed, short-lived cookie.
 2. The hub checks that the user has `access:services!service=<name>` and redirects back to `oauth_callback`.
-3. The dashboard exchanges the code for a token, reads `/hub/api/user`, checks the optional allow-lists, and sets `jhdash-session`: an `itsdangerous`-signed, `HttpOnly`, `SameSite=Lax` cookie holding the user's name, admin flag and groups, valid for 12 hours. The OAuth token itself is discarded.
+3. The dashboard exchanges the code for a token, reads `/hub/api/user`, checks `adminOnly` and the allow-lists, and sets `jhdash-session`: an `itsdangerous`-signed, `HttpOnly`, `SameSite=Lax` cookie (and `Secure` over HTTPS) holding the user's name, admin flag and groups, valid for one hour. The OAuth token itself is discarded.
+4. On every request the policy is checked again, and every 5 minutes the user is looked up with the service token: a deleted user is logged out, and admin and group changes apply.
 
-The cookie key comes from `DASHBOARD_COOKIE_SECRET` (generated by the chart), or is derived from the API token if that is unset. The service's API token is only ever used server-side.
+The cookie key comes from `DASHBOARD_COOKIE_SECRET` (generated by the chart, or your own Secret), or is derived from the API token if that is unset. The service's API token is only ever used server-side.
 
 ### Configuration
 
@@ -81,21 +82,30 @@ The cookie key comes from `DASHBOARD_COOKIE_SECRET` (generated by the chart), or
 |---|---|---|
 | `JUPYTERHUB_API_URL` | `http://hub:8081/hub/api` | `hub.apiUrl` |
 | `JUPYTERHUB_API_TOKEN` | empty | from `hub.tokenSecret` |
-| `JUPYTERHUB_SERVICE_PREFIX` | `/` | `/services/<hub.serviceName>/` |
+| `JUPYTERHUB_BASE_URL` | `/` | `hub.baseUrl` |
+| `JUPYTERHUB_SERVICE_PREFIX` | `/` | `<hub.baseUrl>services/<hub.serviceName>/` |
 | `JUPYTERHUB_CLIENT_ID` | `service-dashboard` | `service-<hub.serviceName>` |
-| `JUPYTERHUB_BASE_URL_HUB` | `/hub/` | via `extraEnv` |
-| `DASHBOARD_AUTH` | `none` | `auth` (chart default `jupyterhub`) |
-| `DASHBOARD_COOKIE_SECRET` | derived from the token | generated Secret |
+| `JUPYTERHUB_BASE_URL_HUB` | `<JUPYTERHUB_BASE_URL>hub/` | via `extraEnv` |
+| `DASHBOARD_AUTH` | `jupyterhub` (`none` in demo mode) | `auth` |
+| `DASHBOARD_ADMIN_ONLY` | `false` | `adminOnly` |
+| `DASHBOARD_COOKIE_SECRET` | derived from the token | generated or `cookieSecret.existingSecret` |
 | `DASHBOARD_ALLOWED_USERS`, `DASHBOARD_ALLOWED_GROUPS` | empty (comma-separated) | `allowedUsers`, `allowedGroups` |
+| `DASHBOARD_SESSION_MAX_AGE`, `DASHBOARD_SESSION_RECHECK` | `3600`, `300` | via `extraEnv` |
+| `DASHBOARD_COOKIE_SECURE` | `auto` | via `extraEnv` |
 | `NAMESPACE` | the pod's namespace | the pod's namespace |
-| `CULL_TIMEOUT` | `3600` | `cullTimeout` |
+| `READ_ALL_NAMESPACE_PODS` | `true` | `rbac.clusterWide` and `rbac.allNamespacePods` |
+| `K8S_REQUEST_TIMEOUT` | `30` | via `extraEnv` |
+| `CULL_TIMEOUT` | `3600` (`0` = off) | `cullTimeout` |
 | `POLL_INTERVAL` | `15` | `pollInterval` |
 | `HISTORY_HOURS` | `6` | `historyHours` |
-| `EVENT_WINDOW_MINUTES` | `120` | via `extraEnv` |
+| `EVENT_WINDOW_MINUTES` | `120` | `eventWindowMinutes` |
+| `FULL_USER_LIST_EVERY` | `4` | via `extraEnv` |
+| `LOG_LEVEL` | `INFO` | `logLevel` |
+| `FORWARDED_ALLOW_IPS` | `*` | via `extraEnv` |
 | `DEMO` | `false` | |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME` | unset | `otel.endpoint`, `otel.serviceName` |
 
-Note that the backend on its own defaults to **no login** (`DASHBOARD_AUTH=none`), which is convenient for local development. The Helm chart always sets `jupyterhub`. If you run the image any other way, set `DASHBOARD_AUTH=jupyterhub` yourself.
+Only these names are read from the environment; generic names such as `AUTH` or `BASE_URL` are ignored. Login is on by default; `DASHBOARD_AUTH=none` turns it off and logs a warning.
 
 ## Frontend
 
@@ -104,9 +114,10 @@ Note that the backend on its own defaults to **no login** (`DASHBOARD_AUTH=none`
 | File | Role |
 |---|---|
 | `src/main.tsx`, `src/App.tsx` | Entry point, layout, theme (saved in `localStorage` as `jhdash-theme`). |
-| `src/api.ts` | Polls `api/snapshot`, `api/history` and `api/me` at the server's poll interval (at least 5 s). On 401 it reloads, which sends the user through OAuth again. In the demo build it reads `demo/*.json` instead. |
-| `src/insights.ts` | The rules behind "Needs attention": unready components, stuck or crash-looping servers, node problems, missing images, low headroom, servers about to be culled, orphaned volumes. |
-| `src/components/sections.tsx` | Every panel on the page. |
+| `src/api.ts` | Polls `api/snapshot`, `api/history` and `api/me` at the server's poll interval (at least 5 s), with a timeout per request, pausing while the tab is hidden. On 401 it reloads, which sends the user through OAuth again; 503 means the backend is still warming up. In the demo build it reads `demo/*.json` instead. |
+| `src/insights.ts` | The rules behind "Needs attention": unready components, stuck or crash-looping servers, pods the hub does not know, node problems, missing images, low headroom, servers about to be culled, orphaned volumes. Unit-tested in `insights.test.ts`. |
+| `src/constants.ts` | Every threshold the page uses, in one place. |
+| `src/components/panels/` | One file per panel; `sections.tsx` re-exports them. Each panel renders inside an error boundary. |
 | `src/components/charts.tsx` | `LineChart`, `Histogram`, `Meter`, `Sparkline`. |
 | `src/format.ts` | Bytes, CPU and duration formatting. |
 | `src/types.ts` | TypeScript copy of `models.py`. |
@@ -122,13 +133,15 @@ All URLs are relative (`base: "./"`), so the same build works under any service 
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci.yml` | push to `main`, pull requests | backend `ruff check`, `ruff format --check`, `pytest`; frontend typecheck and build; `helm lint` and `helm template`; Docker build without push |
+| `ci.yml` | push to `main`, pull requests, called by `release.yml` | backend `ruff check`, `ruff format --check`, `pytest`; frontend `vitest`, typecheck and build; `helm lint` and several `helm template` renders; Docker build plus a demo-mode smoke test |
 | `pages.yml` | push to `main`, manual | dumps demo data with `--dump-demo`, builds the demo site, deploys it to GitHub Pages |
-| `release.yml` | `v*` tag, manual | builds and pushes the amd64 + arm64 image as `:<version>` and `:latest`, packages and pushes the chart to `oci://ghcr.io/<owner>/charts`, creates a GitHub release |
+| `release.yml` | semver `v*` tag | runs CI first; builds and pushes the amd64 + arm64 image with SBOM and provenance as `:<version>` (and `:latest` for final releases); pushes the chart to `oci://ghcr.io/<owner>/charts`; signs both with cosign (keyless); creates a GitHub release |
+
+All actions are pinned to commit SHAs and base images to digests; Dependabot proposes updates monthly.
 
 ## Design choices
 
 - **Read-only.** No write verbs, no Secret access, no hub admin scopes. This keeps the blast radius small and the install easy to approve.
-- **Poll, don't watch.** A full list every 15 seconds is simple and stateless, and fine for typical teaching and research hubs. Very large clusters are the main reason to move to informers later.
+- **Poll, don't watch.** Paged list calls every 15 seconds are simple and stateless, and fine for typical teaching and research hubs: other namespaces' pods are filtered to active ones and slimmed, and only users with active servers are fetched every poll. Very large clusters are the main reason to move to informers later.
 - **Memory only.** History is a convenience, not a monitoring system. For long-term data, export to OpenTelemetry.
 - **Demo mode runs the real pipeline.** `demo.py` produces raw API objects rather than page data, so the demo, the GitHub Pages site and the tests all exercise the same joining logic as production.

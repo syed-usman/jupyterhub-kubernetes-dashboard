@@ -1,4 +1,13 @@
 // Turns a snapshot into the short list of things an operator should look at.
+import {
+  MAX_LISTED_BROKEN,
+  MIN_SPAWNS_FOR_RATE,
+  NEAR_CULL_FRACTION,
+  SLOW_SPAWN_S,
+  SOURCE_NAMES,
+  SPAWN_FAILURE_WARNING,
+  USER_MEMORY_WARNING,
+} from "./constants";
 import { bytes, duration, secondsSince, shortImage } from "./format";
 import type { NodeInfo, Snapshot } from "./types";
 
@@ -11,18 +20,29 @@ export interface Issue {
   anchor?: string; // section id to jump to
 }
 
-const SOURCE_NAMES: Record<string, string> = {
-  kubernetes: "Kubernetes API",
-  hub_api: "JupyterHub API",
-  hub_metrics: "JupyterHub metrics",
-  metrics_server: "metrics-server",
-};
-
 export function userNodes(nodes: NodeInfo[]): NodeInfo[] {
   const labelled = nodes.filter((n) => n.purpose === "user");
   if (labelled.length) return labelled;
   const notCore = nodes.filter((n) => n.purpose !== "core");
   return notCore.length ? notCore : nodes;
+}
+
+/** Memory requested / allocatable over schedulable, ready user nodes (null if unknown). */
+export function userMemoryRequested(nodes: NodeInfo[]): {
+  requested: number;
+  allocatable: number;
+  ratio: number | null;
+  nodes: number;
+} {
+  const un = userNodes(nodes).filter((n) => n.schedulable && n.ready);
+  const allocatable = un.reduce((a, n) => a + (n.allocatable.memory ?? 0), 0);
+  const requested = un.reduce((a, n) => a + (n.requested.memory ?? 0), 0);
+  return { requested, allocatable, ratio: allocatable ? requested / allocatable : null, nodes: un.length };
+}
+
+/** Idle time as a fraction of the cull timeout, or null when culling is off or unknown. */
+export function cullFraction(idle: number | null, cullTimeout: number): number | null {
+  return idle == null || !(cullTimeout > 0) ? null : idle / cullTimeout;
 }
 
 export function idleSeconds(lastActivity: string | null, now: number): number | null {
@@ -61,7 +81,7 @@ export function issues(s: Snapshot): Issue[] {
   }
 
   const broken = s.servers.filter((x) => x.pod?.reason && x.state === "running");
-  for (const x of broken.slice(0, 4)) {
+  for (const x of broken.slice(0, MAX_LISTED_BROKEN)) {
     out.push({
       severity: "warning",
       title: `${x.user}'s server: ${x.pod!.reason}`,
@@ -69,19 +89,33 @@ export function issues(s: Snapshot): Issue[] {
       anchor: "servers",
     });
   }
-  if (broken.length > 4) {
-    out.push({ severity: "warning", title: `${broken.length - 4} more servers with problems`, anchor: "servers" });
+  if (broken.length > MAX_LISTED_BROKEN) {
+    out.push({
+      severity: "warning",
+      title: `${broken.length - MAX_LISTED_BROKEN} more servers with problems`,
+      anchor: "servers",
+    });
+  }
+
+  const orphanPods = s.servers.filter((x) => x.state === "orphaned");
+  if (orphanPods.length) {
+    out.push({
+      severity: "warning",
+      title: `${orphanPods.length} user pod${orphanPods.length > 1 ? "s" : ""} the hub does not know about`,
+      detail: `Still using node capacity: ${orphanPods.map((x) => x.pod?.name ?? x.user).join(", ")}`,
+      anchor: "servers",
+    });
   }
 
   const slow = s.servers.filter((x) => {
     if (x.state !== "spawning") return false;
     const age = secondsSince(x.pod?.created ?? x.started, now);
-    return age != null && age > 180;
+    return age != null && age > SLOW_SPAWN_S;
   });
   if (slow.length) {
     out.push({
       severity: "warning",
-      title: `${slow.length} server${slow.length > 1 ? "s" : ""} spawning for more than 3 minutes`,
+      title: `${slow.length} server${slow.length > 1 ? "s" : ""} spawning for more than ${duration(SLOW_SPAWN_S)}`,
       detail: slow.map((x) => `${x.user}${x.pod?.reason ? ` (${x.pod.reason})` : ""}`).join(", "),
       anchor: "servers",
     });
@@ -108,13 +142,11 @@ export function issues(s: Snapshot): Issue[] {
       });
   }
 
-  const un = userNodes(s.nodes).filter((n) => n.schedulable && n.ready);
-  const alloc = un.reduce((a, n) => a + (n.allocatable.memory ?? 0), 0);
-  const req = un.reduce((a, n) => a + (n.requested.memory ?? 0), 0);
-  if (alloc && req / alloc > 0.9) {
+  const mem = userMemoryRequested(s.nodes);
+  if (mem.ratio != null && mem.ratio > USER_MEMORY_WARNING) {
     out.push({
       severity: "warning",
-      title: `User nodes ${Math.round((100 * req) / alloc)}% memory requested`,
+      title: `User nodes ${Math.round(100 * mem.ratio)}% memory requested`,
       detail: "Close to full: the next spawns may need a new node.",
       anchor: "nodes",
     });
@@ -135,7 +167,11 @@ export function issues(s: Snapshot): Issue[] {
   }
 
   const sp = s.hub_metrics?.spawn;
-  if (sp && sp.success + sp.failure > 20 && sp.failure / (sp.success + sp.failure) > 0.05) {
+  if (
+    sp &&
+    sp.success + sp.failure > MIN_SPAWNS_FOR_RATE &&
+    sp.failure / (sp.success + sp.failure) > SPAWN_FAILURE_WARNING
+  ) {
     out.push({
       severity: "warning",
       title: `${Math.round((100 * sp.failure) / (sp.success + sp.failure))}% of spawns failed since the hub started`,
@@ -143,15 +179,16 @@ export function issues(s: Snapshot): Issue[] {
     });
   }
 
+  const cull = s.deployment.cull_timeout;
   const nearCull = s.servers.filter((x) => {
-    const idle = idleSeconds(x.last_activity, now);
-    return x.state === "running" && idle != null && idle > 0.8 * s.deployment.cull_timeout;
+    const f = cullFraction(idleSeconds(x.last_activity, now), cull);
+    return x.state === "running" && f != null && f > NEAR_CULL_FRACTION;
   });
   if (nearCull.length) {
     out.push({
       severity: "info",
       title: `${nearCull.length} idle server${nearCull.length > 1 ? "s" : ""} will be culled soon`,
-      detail: `Idle for more than ${duration(0.8 * s.deployment.cull_timeout)} of the ${duration(s.deployment.cull_timeout)} cull timeout`,
+      detail: `Idle for more than ${duration(NEAR_CULL_FRACTION * cull)} of the ${duration(cull)} cull timeout`,
       anchor: "servers",
     });
   }

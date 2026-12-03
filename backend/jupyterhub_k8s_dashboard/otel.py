@@ -1,7 +1,8 @@
 """Optional OpenTelemetry export.
 
-The dashboard computes signals nothing else in a Z2JH deployment emits: servers about to
-be culled, user-placeholder headroom, images missing from user nodes, orphaned volumes.
+The dashboard derives signals that Z2JH does not expose as metrics on its own: servers
+about to be culled, user-placeholder headroom, images missing from user nodes, orphaned
+volumes.
 When ``OTEL_EXPORTER_OTLP_ENDPOINT`` is set (and the ``otel`` extra is installed) these
 are exported as OTLP metrics, so you can graph and alert on them in whatever backend
 your collector feeds (Grafana Alloy, the OpenTelemetry Collector, ...). The FastAPI app
@@ -34,18 +35,49 @@ def enabled() -> bool:
     )
 
 
-def gauges(s: Snapshot) -> dict[str, tuple[str, str, list[tuple[float, dict]]]]:
-    """name -> (unit, description, [(value, attributes)]). Pure, so it is testable."""
+# name -> (unit, description). Every gauge is registered at start-up, whether or not
+# the first snapshot has data for it.
+GAUGES: dict[str, tuple[str, str]] = {
+    "jupyterhub.servers": ("{server}", "User servers by state"),
+    "jupyterhub.servers.near_cull": (
+        "{server}",
+        "Running servers idle for >= 80% of the cull timeout",
+    ),
+    "jupyterhub.volumes.orphaned": ("{volume}", "User volumes whose user no longer exists"),
+    "jupyterhub.images.missing": ("{image}", "Pre-pulled images missing, summed over nodes"),
+    "jupyterhub.components.unready": ("{pod}", "Desired minus ready replicas per component"),
+    "jupyterhub.user_nodes.cpu.requested_ratio": ("1", "CPU requested / allocatable on user nodes"),
+    "jupyterhub.user_nodes.memory.requested_ratio": (
+        "1",
+        "Memory requested / allocatable on user nodes",
+    ),
+    "jupyterhub.placeholders.ready": (
+        "{pod}",
+        "Ready user-placeholder pods (spare room for new users)",
+    ),
+    "jupyterhub.spawn.duration.p95": ("s", "p95 spawn time since hub start"),
+}
+
+
+def gauges(s: Snapshot) -> dict[str, list[tuple[float, dict]]]:
+    """name -> [(value, attributes)]. Pure, so it is testable. Missing data -> no points."""
     now = s.generated_at
-    warn_at = timedelta(seconds=s.deployment.cull_timeout * 0.8)
-    servers_by_state: dict[str, int] = {"running": 0, "spawning": 0, "stopping": 0}
+    servers_by_state: dict[str, int] = {"running": 0, "spawning": 0, "stopping": 0, "orphaned": 0}
     for x in s.servers:
-        servers_by_state[x.state] += 1
-    near_cull = sum(
-        1
-        for x in s.servers
-        if x.state == "running" and x.last_activity and now - x.last_activity >= warn_at
-    )
+        servers_by_state[x.state] = servers_by_state.get(x.state, 0) + 1
+    near_cull: list[tuple[float, dict]] = []
+    if s.deployment.cull_timeout > 0:
+        warn_at = timedelta(seconds=s.deployment.cull_timeout * 0.8)
+        near_cull = [
+            (
+                sum(
+                    1
+                    for x in s.servers
+                    if x.state == "running" and x.last_activity and now - x.last_activity >= warn_at
+                ),
+                {},
+            )
+        ]
     placeholder = next((c for c in s.components if c.component == "user-placeholder"), None)
     nodes = user_nodes(s.nodes)
     missing = 0
@@ -54,64 +86,32 @@ def gauges(s: Snapshot) -> dict[str, tuple[str, str, list[tuple[float, dict]]]]:
             len(s.image_pull.images) - len(s.image_pull.present.get(n, []))
             for n in s.image_pull.nodes
         )
-    out: dict[str, tuple[str, str, list[tuple[float, dict]]]] = {
-        "jupyterhub.servers": (
-            "{server}",
-            "User servers by state",
-            [(v, {"state": k}) for k, v in servers_by_state.items()],
+    spawn = s.hub_metrics.spawn if s.hub_metrics else None
+    return {
+        "jupyterhub.servers": [(v, {"state": k}) for k, v in servers_by_state.items()],
+        "jupyterhub.servers.near_cull": near_cull,
+        "jupyterhub.volumes.orphaned": [(sum(v.orphaned for v in s.volumes), {})],
+        "jupyterhub.images.missing": [(missing, {})],
+        "jupyterhub.components.unready": [
+            (c.desired - c.ready, {"component": c.component}) for c in s.components
+        ],
+        "jupyterhub.user_nodes.cpu.requested_ratio": [
+            ((n.requested.cpu or 0) / n.allocatable.cpu, {"node": n.name})
+            for n in nodes
+            if n.allocatable.cpu
+        ],
+        "jupyterhub.user_nodes.memory.requested_ratio": [
+            ((n.requested.memory or 0) / n.allocatable.memory, {"node": n.name})
+            for n in nodes
+            if n.allocatable.memory
+        ],
+        "jupyterhub.placeholders.ready": (
+            [(placeholder.ready, {"desired": placeholder.desired})] if placeholder else []
         ),
-        "jupyterhub.servers.near_cull": (
-            "{server}",
-            "Running servers idle for >= 80% of the cull timeout",
-            [(near_cull, {})],
-        ),
-        "jupyterhub.volumes.orphaned": (
-            "{volume}",
-            "User volumes whose user no longer exists",
-            [(sum(v.orphaned for v in s.volumes), {})],
-        ),
-        "jupyterhub.images.missing": (
-            "{image}",
-            "Pre-pulled images missing, summed over nodes",
-            [(missing, {})],
-        ),
-        "jupyterhub.components.unready": (
-            "{pod}",
-            "Desired minus ready replicas per component",
-            [(c.desired - c.ready, {"component": c.component}) for c in s.components],
-        ),
-        "jupyterhub.user_nodes.cpu.requested_ratio": (
-            "1",
-            "CPU requested / allocatable on user nodes",
-            [
-                ((n.requested.cpu or 0) / n.allocatable.cpu, {"node": n.name})
-                for n in nodes
-                if n.allocatable.cpu
-            ],
-        ),
-        "jupyterhub.user_nodes.memory.requested_ratio": (
-            "1",
-            "Memory requested / allocatable on user nodes",
-            [
-                ((n.requested.memory or 0) / n.allocatable.memory, {"node": n.name})
-                for n in nodes
-                if n.allocatable.memory
-            ],
+        "jupyterhub.spawn.duration.p95": (
+            [(spawn.p95, {})] if spawn and spawn.p95 is not None else []
         ),
     }
-    if placeholder:
-        out["jupyterhub.placeholders.ready"] = (
-            "{pod}",
-            "Ready user-placeholder pods (spare room for new users)",
-            [(placeholder.ready, {"desired": placeholder.desired})],
-        )
-    if s.hub_metrics and s.hub_metrics.spawn and s.hub_metrics.spawn.p95 is not None:
-        out["jupyterhub.spawn.duration.p95"] = (
-            "s",
-            "p95 spawn time since hub start",
-            [(s.hub_metrics.spawn.p95, {})],
-        )
-    return out
 
 
 def _resource(namespace: str):  # noqa: ANN202
@@ -145,8 +145,8 @@ def setup_tracing(app: FastAPI, namespace: str) -> None:
 
 
 def setup_metrics(collector: Collector) -> None:
-    """Call after the first snapshot: gauges are registered from what it contains."""
-    if not enabled() or collector.snapshot is None:
+    """Register every gauge; each reads the collector's latest snapshot when exported."""
+    if not enabled():
         return
     try:
         from opentelemetry import metrics
@@ -155,6 +155,7 @@ def setup_metrics(collector: Collector) -> None:
         from opentelemetry.sdk.metrics import MeterProvider
         from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
     except ImportError:
+        log.warning("OTEL_EXPORTER_OTLP_ENDPOINT is set but the 'otel' extra is not installed")
         return
 
     reader = PeriodicExportingMetricReader(OTLPMetricExporter())
@@ -166,11 +167,11 @@ def setup_metrics(collector: Collector) -> None:
     def callback(name: str) -> Callable[[CallbackOptions], Iterable[Observation]]:
         def observe(_: CallbackOptions) -> Iterable[Observation]:
             snap = collector.snapshot
-            entry = gauges(snap).get(name) if snap else None
-            return [Observation(v, attrs) for v, attrs in entry[2]] if entry else []
+            points = gauges(snap).get(name, []) if snap else []
+            return [Observation(v, attrs) for v, attrs in points]
 
         return observe
 
-    for name, (unit, desc, _) in gauges(collector.snapshot).items():
+    for name, (unit, desc) in GAUGES.items():
         meter.create_observable_gauge(name, callbacks=[callback(name)], unit=unit, description=desc)
     log.info("OpenTelemetry metrics export enabled")

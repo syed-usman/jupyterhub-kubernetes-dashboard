@@ -6,13 +6,17 @@
 image:
   repository: ghcr.io/syed-usman/jupyterhub-kubernetes-dashboard
   tag: "" # defaults to the chart's appVersion
+  digest: "" # e.g. sha256:...; pins the image exactly and overrides tag
   pullPolicy: IfNotPresent
+imagePullSecrets: []
 
 # How the dashboard finds and talks to JupyterHub.
 hub:
   # The key you used under hub.services in your Z2JH config. The dashboard is
   # served at /services/<serviceName>/ and logs users in as that service.
   serviceName: dashboard
+  # Your Z2JH hub.baseUrl. The dashboard is then served at <baseUrl>services/<serviceName>/.
+  baseUrl: /
   apiUrl: http://hub:8081/hub/api
   # Z2JH generates the service's API token and stores it in its "hub" Secret
   # under "hub.services.<serviceName>.apiToken". Point elsewhere if you manage
@@ -22,16 +26,30 @@ hub:
     key: "" # defaults to hub.services.<serviceName>.apiToken
 
 # "jupyterhub": log in through JupyterHub (only users with access to the service,
-# admins by default). "none": no login, for kubectl port-forward on a dev cluster.
+# admins by default). "none": NO login at all. Anyone who can reach the service, including
+# through the JupyterHub proxy, sees every user's data. Only for a local dev cluster.
 auth: jupyterhub
+# Only hub admins may open the dashboard, whatever other roles grant.
+adminOnly: false
 # Optionally narrow access further than JupyterHub's own service permissions.
 allowedUsers: []
 allowedGroups: []
 
+# Key that signs session cookies. By default the chart generates one and keeps it across
+# upgrades. With GitOps tools that render charts without cluster access (Argo CD, Flux,
+# helm template), point at a Secret you manage so sessions survive every sync.
+cookieSecret:
+  existingSecret: ""
+  key: cookie-secret
+
 # Should match cull.timeout in your Z2JH config (the Z2JH default is 3600).
+# 0 means culling is off.
 cullTimeout: 3600
 pollInterval: 15
 historyHours: 6
+# How far back the events panel looks, in minutes.
+eventWindowMinutes: 120
+logLevel: INFO
 
 # Export the dashboard's derived signals as OpenTelemetry metrics (and trace its
 # API) to an OTLP/HTTP endpoint, e.g. Grafana Alloy or an OpenTelemetry Collector.
@@ -47,15 +65,24 @@ fullnameOverride: jupyterhub-dashboard
 service:
   port: 8000
 
+serviceAccount:
+  annotations: {}
+
 rbac:
   create: true
-  # Read nodes, cluster-wide pod requests and node metrics. Without it, node
-  # panels are empty but everything namespaced still works.
+  # Read nodes and node metrics (a ClusterRole). Without it, node panels are empty but
+  # everything namespaced still works.
   clusterWide: true
+  # Also list pods in all namespaces, to show how much of each node is requested.
+  # The dashboard keeps only each pod's node, phase and resource requests, but the
+  # permission itself lets its ServiceAccount read full pod specs cluster-wide. With
+  # false, node requests count only pods in the hub's namespace.
+  allNamespacePods: true
 
 networkPolicy:
-  # Only the Z2JH proxy may reach the dashboard.
+  # Only the Z2JH proxy pods may reach the dashboard.
   enabled: true
+  # Extra ingress rules, e.g. for an ingress controller or a Prometheus scraper.
   extraIngress: []
 
 resources:
@@ -90,3 +117,4 @@ affinity:
               operator: In
               values: [core]
 podAnnotations: {}
+podLabels: {}

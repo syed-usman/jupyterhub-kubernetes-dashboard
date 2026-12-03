@@ -1,8 +1,14 @@
 The JupyterHub dashboard is installed.
+{{- if eq .Values.auth "none" }}
+
+  WARNING: auth is "none". There is NO login: anyone who can reach
+  {{ include "jhdash.baseUrl" . }}services/{{ .Values.hub.serviceName }}/ through your hub sees every user's
+  name, activity and servers. Use this only on a local development cluster.
+{{- end }}
 
 Open it through your hub:
 
-    https://<your-hub>/services/{{ .Values.hub.serviceName }}/
+    https://<your-hub>{{ include "jhdash.baseUrl" . }}services/{{ .Values.hub.serviceName }}/
 
 (or from the hub's Services menu). If you see "404" or a token error, check that your
 Z2JH config registers the service. Paste this into your Z2JH config.yaml and run helm upgrade:

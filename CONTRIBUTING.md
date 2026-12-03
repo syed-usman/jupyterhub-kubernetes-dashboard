@@ -17,13 +17,16 @@ backend/                 Python service (FastAPI): collects, joins and serves th
     k8s.py, hub.py       Kubernetes and JupyterHub API clients
     snapshot.py          turns raw objects into the page's data model (most logic lives here)
     models.py            the data model (mirrored in frontend/src/types.ts)
+    config.py            settings, read from environment variables
     auth.py              JupyterHub OAuth for the browser
     otel.py              optional OpenTelemetry export
     demo.py              synthetic cluster for demo mode and tests
   tests/
 frontend/                React + Vite + TypeScript single-page app
-  src/components/        sections and charts
-  src/insights.ts        rules behind the "Needs attention" panel
+  src/components/panels/ one file per panel
+  src/components/charts.tsx  hand-written SVG charts
+  src/insights.ts        rules behind the "Needs attention" panel (tested in insights.test.ts)
+  src/constants.ts       every threshold the page uses
   src/types.ts           mirrors backend models.py
 charts/jupyterhub-dashboard/   Helm chart
 dev/                     local Z2JH on kind, for end-to-end testing
@@ -96,14 +99,14 @@ On Colima or Docker Desktop with several kind nodes, kube-proxy can fail with `t
 
 ```sh
 cd backend && .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/pytest
-cd frontend && npm run typecheck
+cd frontend && npm test && npm run typecheck
 helm lint charts/jupyterhub-dashboard
 ```
 
 CI runs the same checks.
 
 - **Keep it read-only.** The dashboard must never gain write access to Kubernetes or admin scopes on the hub. Changes that widen RBAC or hub scopes need a clear reason in the PR.
-- **Add a test** for new backend logic, most of which lives in `snapshot.py`. Tests build raw objects with the helpers in `demo.py`, so a new case is usually a few lines. The frontend has no test suite yet; adding one for `insights.ts` and `format.ts` would be a welcome contribution.
+- **Add a test** for new logic. Backend tests build raw Kubernetes objects with small helpers (see `tests/test_snapshot.py`), so a new case is usually a few lines; frontend rules and formatting are tested with Vitest in `src/insights.test.ts`.
 - **Data model changes** go in both `backend/.../models.py` and `frontend/src/types.ts`.
 - **UI changes:** include a screenshot, and check both themes. `python scripts/screenshot.py` regenerates the README images.
 - **Chart changes:** bump `version` in `Chart.yaml` and document new values in the chart README and the configuration table.

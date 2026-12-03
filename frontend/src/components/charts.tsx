@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { METER_CRITICAL, METER_WARNING } from "../constants";
 import { clock, niceMax } from "../format";
 
 export function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
@@ -27,22 +28,28 @@ interface LineChartProps {
   format: (v: number) => string;
   reference?: { label: string; values: number[] }; // capacity line
   yMax?: number;
+  /** Values are counts: ticks land on whole numbers. */
+  integer?: boolean;
 }
 
 /** Multi-series line chart: one y axis, hairline grid, end labels, crosshair tooltip. */
-export function LineChart({ times, series, height = 200, format, reference, yMax }: LineChartProps) {
+export function LineChart({ times, series, height = 200, format, reference, yMax, integer }: LineChartProps) {
   const [ref, width] = useWidth<HTMLDivElement>();
-  const [hover, setHover] = useState<number | null>(null);
+  const [hoverRaw, setHover] = useState<number | null>(null);
   const pad = { l: 44, r: 92, t: 10, b: 24 };
   const w = Math.max(0, width - pad.l - pad.r);
   const h = height - pad.t - pad.b;
   const n = times.length;
+  // History can shrink between polls (e.g. after a backend restart): never index past it.
+  const hover = hoverRaw != null && hoverRaw < n ? hoverRaw : null;
 
   const all = series.flatMap((s) => s.values.filter((v): v is number => v != null));
-  if (reference) all.push(...reference.values);
+  if (reference) all.push(...reference.values.filter((v) => v != null));
   // Round tick step first (1/2/2.5/5 x 10^k), then fit the axis to whole steps.
-  const step = niceMax((yMax ?? Math.max(1e-9, ...all) * 1.05) / 4);
-  const max = yMax ?? Math.max(step, Math.ceil((Math.max(1e-9, ...all) * 1.05) / step) * step);
+  const top = Math.max(integer ? 1 : 1e-9, ...all) * (integer ? 1 : 1.05);
+  let step = niceMax((yMax ?? top) / 4);
+  if (integer) step = Math.max(1, Math.round(step));
+  const max = yMax ?? Math.max(step, Math.ceil(top / step) * step);
   const x = (i: number) => (n <= 1 ? 0 : (i / (n - 1)) * w);
   const y = (v: number) => h - (v / max) * h;
   const ticks = Array.from({ length: Math.round(max / step) + 1 }, (_, i) => i * step);
@@ -91,6 +98,7 @@ export function LineChart({ times, series, height = 200, format, reference, yMax
 
   return (
     <div className="chart" ref={ref} style={{ height }}>
+      {n < 2 && <div className="chart-empty">Collecting history…</div>}
       {width > 0 && n > 1 && (
         <svg width={width} height={height} role="img" aria-label={series.map((s) => s.label).join(", ")}>
           <g transform={`translate(${pad.l},${pad.t})`}>
@@ -111,7 +119,7 @@ export function LineChart({ times, series, height = 200, format, reference, yMax
             {reference && (
               <>
                 <path className="ref-line" d={path(reference.values)} />
-                <text className="end-label muted" x={w + 8} y={y(reference.values[n - 1])} dy="0.32em">
+                <text className="end-label muted" x={w + 8} y={y(reference.values[n - 1] ?? 0)} dy="0.32em">
                   {reference.label}
                 </text>
               </>
@@ -160,7 +168,7 @@ export function LineChart({ times, series, height = 200, format, reference, yMax
             <div className="tooltip-row">
               <span className="key-line ref" />
               <span>{reference.label}</span>
-              <b>{format(reference.values[hover])}</b>
+              <b>{reference.values[hover] == null ? "–" : format(reference.values[hover])}</b>
             </div>
           )}
         </div>
@@ -185,12 +193,14 @@ export function Legend({ items }: { items: { label: string; color?: string; refe
 interface HistogramProps {
   bars: { label: string; value: number; detail: string }[];
   height?: number;
+  label?: string;
 }
 
 /** Single-series column chart with per-bar hover. */
-export function Histogram({ bars, height = 180 }: HistogramProps) {
+export function Histogram({ bars, height = 180, label = "Histogram" }: HistogramProps) {
   const [ref, width] = useWidth<HTMLDivElement>();
-  const [hover, setHover] = useState<number | null>(null);
+  const [hoverRaw, setHover] = useState<number | null>(null);
+  const hover = hoverRaw != null && hoverRaw < bars.length ? hoverRaw : null;
   const pad = { l: 40, r: 8, t: 16, b: 24 };
   const w = Math.max(0, width - pad.l - pad.r);
   const h = height - pad.t - pad.b;
@@ -203,7 +213,7 @@ export function Histogram({ bars, height = 180 }: HistogramProps) {
   return (
     <div className="chart" ref={ref} style={{ height }}>
       {width > 0 && (
-        <svg width={width} height={height} role="img" aria-label="Histogram">
+        <svg width={width} height={height} role="img" aria-label={label}>
           <g transform={`translate(${pad.l},${pad.t})`}>
             {[0, 0.5, 1].map((f) => (
               <g key={f}>
@@ -238,6 +248,17 @@ export function Histogram({ bars, height = 180 }: HistogramProps) {
           </g>
         </svg>
       )}
+      <table className="sr-only">
+        <caption>{label}</caption>
+        <tbody>
+          {bars.map((b) => (
+            <tr key={b.label}>
+              <th scope="row">{b.detail}</th>
+              <td>{b.value}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
       {hover != null && (
         <div className="tooltip" style={{ left: Math.min(pad.l + band * hover + band, width - 170), top: 0 }}>
           <div className="tooltip-title">{bars[hover].detail}</div>
@@ -265,9 +286,17 @@ export function Meter({
 }) {
   const f = max > 0 ? Math.min(1, value / max) : 0;
   const u = usage != null && max > 0 ? Math.min(1, usage / max) : null;
-  const sev = f >= 0.95 ? "critical" : f >= 0.85 ? "warning" : "normal";
+  const sev = f >= METER_CRITICAL ? "critical" : f >= METER_WARNING ? "warning" : "normal";
   return (
-    <div className="meter" title={label} aria-label={label}>
+    <div
+      className="meter"
+      title={label}
+      role="meter"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(f * 100)}
+    >
       <div className={`meter-fill ${sev}`} style={{ width: `${f * 100}%` }} />
       {u != null && <div className="meter-usage" style={{ left: `calc(${u * 100}% - 1px)` }} />}
     </div>

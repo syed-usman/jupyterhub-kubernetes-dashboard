@@ -1,5 +1,4 @@
-const GiB = 1024 ** 3;
-const MiB = 1024 ** 2;
+import { GiB, MiB } from "./constants";
 
 export function bytes(n: number | null | undefined, digits = 1): string {
   if (n == null) return "–";
@@ -25,6 +24,7 @@ export function pct(n: number | null | undefined): string {
 
 export function duration(seconds: number | null | undefined): string {
   if (seconds == null || !isFinite(seconds)) return "–";
+  if (seconds > 0 && seconds < 10) return `${seconds < 0.95 ? seconds.toFixed(1) : Math.round(seconds)}s`;
   const s = Math.max(0, Math.round(seconds));
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);

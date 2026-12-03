@@ -68,8 +68,9 @@ def test_otel_gauges_from_demo():
     with TestClient(create_app(demo_settings())) as client:
         snap = client.app.state.collector.snapshot
     g = otel.gauges(snap)
-    assert g["jupyterhub.volumes.orphaned"][2] == [(3, {})]
-    states = {attrs["state"]: v for v, attrs in g["jupyterhub.servers"][2]}
+    assert set(g) == set(otel.GAUGES)
+    assert g["jupyterhub.volumes.orphaned"] == [(3, {})]
+    states = {attrs["state"]: v for v, attrs in g["jupyterhub.servers"]}
     assert states["running"] > 0
-    assert any(v > 0 for v, _ in g["jupyterhub.components.unready"][2])
-    assert "jupyterhub.spawn.duration.p95" in g
+    assert any(v > 0 for v, _ in g["jupyterhub.components.unready"])
+    assert g["jupyterhub.spawn.duration.p95"]

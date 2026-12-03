@@ -15,18 +15,25 @@ spec:
         {{- include "jhdash.selectorLabels" . | nindent 8 }}
         # Lets the dashboard through Z2JH's hub NetworkPolicy.
         hub.jupyter.org/network-access-hub: "true"
-      annotations:
-        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-        {{- with .Values.podAnnotations }}
+        {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "jhdash.fullname" . }}
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: dashboard
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "jhdash.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
@@ -43,17 +50,21 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.hub.tokenSecret.name }}
                   key: {{ include "jhdash.tokenKey" . }}
+            - name: JUPYTERHUB_BASE_URL
+              value: {{ include "jhdash.baseUrl" . | quote }}
             - name: JUPYTERHUB_SERVICE_PREFIX
-              value: /services/{{ .Values.hub.serviceName }}/
+              value: {{ printf "%sservices/%s/" (include "jhdash.baseUrl" .) .Values.hub.serviceName | quote }}
             - name: JUPYTERHUB_CLIENT_ID
               value: service-{{ .Values.hub.serviceName }}
             - name: DASHBOARD_AUTH
               value: {{ .Values.auth | quote }}
+            - name: DASHBOARD_ADMIN_ONLY
+              value: {{ .Values.adminOnly | quote }}
             - name: DASHBOARD_COOKIE_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "jhdash.fullname" . }}
-                  key: cookie-secret
+                  name: {{ include "jhdash.cookieSecretName" . }}
+                  key: {{ .Values.cookieSecret.key }}
             {{- with .Values.allowedUsers }}
             - name: DASHBOARD_ALLOWED_USERS
               value: {{ join "," . | quote }}
@@ -68,6 +79,12 @@ spec:
               value: {{ .Values.pollInterval | quote }}
             - name: HISTORY_HOURS
               value: {{ .Values.historyHours | quote }}
+            - name: EVENT_WINDOW_MINUTES
+              value: {{ .Values.eventWindowMinutes | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.logLevel | quote }}
+            - name: READ_ALL_NAMESPACE_PODS
+              value: {{ and .Values.rbac.clusterWide .Values.rbac.allNamespacePods | quote }}
             {{- if .Values.otel.endpoint }}
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: {{ .Values.otel.endpoint | quote }}

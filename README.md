@@ -112,6 +112,8 @@ docker run --rm -p 8000:8000 -e DEMO=true ghcr.io/syed-usman/jupyterhub-kubernet
 # open http://localhost:8000
 ```
 
+Demo mode needs no login. Outside demo mode the image always requires JupyterHub login unless you explicitly set `DASHBOARD_AUTH=none`.
+
 Or spin up a real Zero to JupyterHub on [kind](https://kind.sigs.k8s.io) with the dashboard installed, a core node, two user nodes and some running servers:
 
 ```sh
@@ -159,14 +161,14 @@ hub:
       scopes: ["access:services!service=dashboard"]
 ```
 
-You can narrow access further with `allowedUsers` / `allowedGroups` in the dashboard's values.
+You can narrow access further with `adminOnly: true`, or `allowedUsers` / `allowedGroups`, in the dashboard's values. These are enforced on every request, each viewer is re-checked against the hub every 5 minutes, and sessions last an hour (renewing is a silent redirect), so removing someone takes effect within minutes.
 
 ### What it can touch
 
-- **Read-only.** The Kubernetes role grants only `get` and `list`: on pods, PVCs, events, workloads and pod metrics in the hub's namespace, and cluster-wide on nodes, node metrics and **pods in all namespaces**. It needs every pod on a node to compute how much of that node is requested. Those pod specs include other namespaces' environment variables, so if that is a concern set `rbac.clusterWide: false`; node panels then stay empty. See the [chart README](charts/jupyterhub-dashboard/README.md#permissions) for each rule and why it exists.
+- **Read-only.** The Kubernetes roles grant only `list`: on pods, PVCs, events, workloads and pod metrics in the hub's namespace, and cluster-wide on nodes, node metrics and **pods in all namespaces**. It needs every pod on a node to compute how much of that node is requested, and keeps only each pod's node, phase and resource requests. The permission itself still lets its ServiceAccount read other namespaces' pod specs, so if that is a concern set `rbac.allNamespacePods: false` (node requests then count only the hub's namespace) or `rbac.clusterWide: false` (no node panels). See the [chart README](charts/jupyterhub-dashboard/README.md#permissions) for each rule and why it exists.
 - **No Secrets.** The dashboard cannot read Secrets. Kubernetes injects its hub token as an environment variable from the `hub` Secret.
 - **The hub token** has only the four read scopes above. The dashboard cannot start or stop servers.
-- **Network:** a NetworkPolicy lets in only the Z2JH proxy and autohttps pods (`networkPolicy.extraIngress` adds more). The pod carries `hub.jupyter.org/network-access-hub: "true"` so Z2JH's own policy lets it reach the hub.
+- **Network:** a NetworkPolicy lets in only the Z2JH proxy pods (`networkPolicy.extraIngress` adds more). The pod carries `hub.jupyter.org/network-access-hub: "true"` so Z2JH's own policy lets it reach the hub.
 - Runs as non-root with a read-only root filesystem and all capabilities dropped.
 
 ---
@@ -182,9 +184,9 @@ helm upgrade jupyterhub-dashboard oci://ghcr.io/syed-usman/charts/jupyterhub-das
 
 | Metric | Meaning |
 |---|---|
-| `jupyterhub.servers{state}` | user servers running / spawning / stopping |
+| `jupyterhub.servers{state}` | user servers running / spawning / stopping / orphaned (pods the hub does not know about) |
 | `jupyterhub.servers.near_cull` | servers idle for ≥ 80% of the cull timeout |
-| `jupyterhub.placeholders.ready` | ready user-placeholder pods, i.e. room for new users |
+| `jupyterhub.placeholders.ready{desired}` | ready user-placeholder pods, i.e. room for new users |
 | `jupyterhub.components.unready{component}` | desired minus ready replicas per chart component |
 | `jupyterhub.images.missing` | pre-pulled images missing, summed over user nodes |
 | `jupyterhub.volumes.orphaned` | user volumes whose user no longer exists |
@@ -205,16 +207,20 @@ Chart values (`helm show values oci://ghcr.io/syed-usman/charts/jupyterhub-dashb
 | `hub.apiUrl` | `http://hub:8081/hub/api` | The hub's API inside the cluster. |
 | `hub.tokenSecret.name` / `.key` | `hub` / `hub.services.<serviceName>.apiToken` | Where the service token lives. The default is where Z2JH puts it. |
 | `cullTimeout` | `3600` | Your Z2JH `cull.timeout`, for the idle bars and the "will be culled soon" warning. |
-| `auth` | `jupyterhub` | `none` disables login (only for `kubectl port-forward` on a dev cluster). |
+| `hub.baseUrl` | `/` | Your Z2JH `hub.baseUrl`, if the hub is served under a path. |
+| `auth` | `jupyterhub` | `none` disables login entirely: anyone who reaches it through the hub sees everything. Only for a local dev cluster. |
+| `adminOnly` | `false` | Only hub admins may open the dashboard. |
 | `allowedUsers`, `allowedGroups` | `[]` | Narrow access beyond JupyterHub's service permissions. |
+| `cookieSecret.existingSecret` | `""` | Bring your own session-signing Secret (Argo CD, Flux). |
 | `pollInterval`, `historyHours` | `15`, `6` | Seconds between polls; hours of history kept in memory. |
 | `otel.endpoint` | `""` | OTLP/HTTP endpoint for metrics and traces. |
-| `rbac.clusterWide` | `true` | Read nodes, node metrics and pods in all namespaces (for node requests). Without it, node panels stay empty. |
-| `networkPolicy.enabled` | `true` | Only the Z2JH proxy and autohttps pods may reach the dashboard. |
+| `rbac.clusterWide` | `true` | List nodes and node metrics. Without it, node panels stay empty. |
+| `rbac.allNamespacePods` | `true` | List pods in all namespaces, for each node's requested resources. |
+| `networkPolicy.enabled` | `true` | Only the Z2JH proxy pods may reach the dashboard. |
 
 This is the short list. Every value, the environment variables behind them and the exact RBAC rules are in the [chart README](charts/jupyterhub-dashboard/README.md).
 
-If you install the hub with a `fullnameOverride` or into a different namespace from the dashboard, set `hub.apiUrl` and `hub.tokenSecret.name` to match. If your hub runs under a non-root `hub.baseUrl`, see [troubleshooting](docs/troubleshooting.md#the-login-redirect-goes-to-the-wrong-path).
+If you install the hub with a `fullnameOverride` or into a different namespace from the dashboard, set `hub.apiUrl` and `hub.tokenSecret.name` to match. If your hub runs under a path (`hub.baseUrl` in Z2JH), set the same `hub.baseUrl` here.
 
 ---
 
