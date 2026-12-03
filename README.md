@@ -10,7 +10,7 @@
 
 ![The dashboard on a busy teaching morning](docs/images/dashboard-dark.png)
 
-It installs next to your existing hub with **one `helm install` and ten lines of config**. There are no tokens to create and no extra database. It is read-only by design.
+It installs next to your existing hub with **ten lines of Z2JH config and one `helm install`**. There are no tokens to create and no extra database. It is read-only by design.
 
 ---
 
@@ -46,7 +46,18 @@ Also on the page: running and active servers over time, user-node capacity over 
 
 ## Install
 
-You need a working Zero to JupyterHub release (chart 3.x or 4.x). Both steps use the namespace your hub runs in.
+### Requirements
+
+| | |
+|---|---|
+| Zero to JupyterHub | chart 4.x (tested with 4.4.5); 3.x should work but is not tested in CI |
+| JupyterHub | 2.0 or newer (RBAC scopes, paginated API) |
+| Helm | 3.8 or newer (OCI charts) |
+| Kubernetes | any version Z2JH supports; images for linux/amd64 and linux/arm64 |
+| Permissions | create a ClusterRole and ClusterRoleBinding, or set `rbac.clusterWide=false` |
+| metrics-server | optional, for live CPU and memory |
+
+Both steps use the namespace your hub runs in. Replace `jhub` below with your release name and namespace.
 
 ### 1. Register the dashboard with your hub
 
@@ -123,7 +134,7 @@ flowchart LR
   dash -. optional OTLP .-> otel[(OpenTelemetry<br/>collector)]
 ```
 
-A small Python service (FastAPI) polls three sources every 15 seconds and joins them into one snapshot:
+A small Python service (FastAPI) polls four sources every 15 seconds and joins them into one snapshot:
 
 | Source | What it gives | How |
 |---|---|---|
@@ -152,16 +163,17 @@ You can narrow access further with `allowedUsers` / `allowedGroups` in the dashb
 
 ### What it can touch
 
-- **Read-only.** The Kubernetes role grants only `get` and `list` on pods, PVCs, events and workloads in the hub's namespace, plus nodes and node metrics cluster-wide (`rbac.clusterWide: false` turns that off). It has no access to Secrets: its token is mounted by the kubelet from the `hub` Secret.
+- **Read-only.** The Kubernetes role grants only `get` and `list`: on pods, PVCs, events, workloads and pod metrics in the hub's namespace, and cluster-wide on nodes, node metrics and **pods in all namespaces**. It needs every pod on a node to compute how much of that node is requested. Those pod specs include other namespaces' environment variables, so if that is a concern set `rbac.clusterWide: false`; node panels then stay empty. See the [chart README](charts/jupyterhub-dashboard/README.md#permissions) for each rule and why it exists.
+- **No Secrets.** The dashboard cannot read Secrets. Kubernetes injects its hub token as an environment variable from the `hub` Secret.
 - **The hub token** has only the four read scopes above. The dashboard cannot start or stop servers.
-- **Network:** a NetworkPolicy lets in only the Z2JH proxy. The pod carries `hub.jupyter.org/network-access-hub: "true"` so Z2JH's own policy lets it reach the hub.
+- **Network:** a NetworkPolicy lets in only the Z2JH proxy and autohttps pods (`networkPolicy.extraIngress` adds more). The pod carries `hub.jupyter.org/network-access-hub: "true"` so Z2JH's own policy lets it reach the hub.
 - Runs as non-root with a read-only root filesystem and all capabilities dropped.
 
 ---
 
 ## OpenTelemetry
 
-The dashboard computes signals nothing else in a Z2JH deployment emits. Point it at an OTLP endpoint, such as [Grafana Alloy](https://grafana.com/docs/alloy/) or an [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/), and you can graph and alert on them next to everything else:
+The dashboard can export what it computes, such as servers close to being culled, placeholder headroom and orphaned volumes, which Z2JH does not expose as metrics on its own. Point it at an OTLP endpoint, such as [Grafana Alloy](https://grafana.com/docs/alloy/) or an [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/), and you can graph and alert on them next to everything else:
 
 ```sh
 helm upgrade jupyterhub-dashboard oci://ghcr.io/syed-usman/charts/jupyterhub-dashboard -n jhub \
@@ -197,33 +209,47 @@ Chart values (`helm show values oci://ghcr.io/syed-usman/charts/jupyterhub-dashb
 | `allowedUsers`, `allowedGroups` | `[]` | Narrow access beyond JupyterHub's service permissions. |
 | `pollInterval`, `historyHours` | `15`, `6` | Seconds between polls; hours of history kept in memory. |
 | `otel.endpoint` | `""` | OTLP/HTTP endpoint for metrics and traces. |
-| `rbac.clusterWide` | `true` | Read nodes and node metrics. Without it, node panels stay empty. |
-| `networkPolicy.enabled` | `true` | Only the Z2JH proxy may reach the dashboard. |
+| `rbac.clusterWide` | `true` | Read nodes, node metrics and pods in all namespaces (for node requests). Without it, node panels stay empty. |
+| `networkPolicy.enabled` | `true` | Only the Z2JH proxy and autohttps pods may reach the dashboard. |
 
-If you install the hub with a `fullnameOverride` or into a different namespace from the dashboard, set `hub.apiUrl` and `hub.tokenSecret.name` to match.
+This is the short list. Every value, the environment variables behind them and the exact RBAC rules are in the [chart README](charts/jupyterhub-dashboard/README.md).
+
+If you install the hub with a `fullnameOverride` or into a different namespace from the dashboard, set `hub.apiUrl` and `hub.tokenSecret.name` to match. If your hub runs under a non-root `hub.baseUrl`, see [troubleshooting](docs/troubleshooting.md#the-login-redirect-goes-to-the-wrong-path).
 
 ---
 
-## Development
+## Upgrade and uninstall
 
 ```sh
-# backend (Python 3.11+)
-cd backend && uv venv && uv pip install -e '.[dev,otel]'
-.venv/bin/pytest && .venv/bin/ruff check .
-.venv/bin/python -m jupyterhub_k8s_dashboard --demo        # http://localhost:8000
-
-# frontend (Node 22); proxies /api to the backend above
-cd frontend && npm install && npm run dev
-
-# against a real cluster: uses your current kubeconfig context
-kubectl -n jhub port-forward svc/hub 8081:8081 &
-JUPYTERHUB_API_URL=http://localhost:8081/hub/api JUPYTERHUB_API_TOKEN=... NAMESPACE=jhub \
-  .venv/bin/python -m jupyterhub_k8s_dashboard
+helm upgrade jupyterhub-dashboard oci://ghcr.io/syed-usman/charts/jupyterhub-dashboard -n jhub --reuse-values
+helm uninstall jupyterhub-dashboard -n jhub
 ```
 
-The demo mode does not fake the final page. It generates the raw Kubernetes objects, hub users and Prometheus text a real deployment would produce and runs them through the same code as a live cluster. `scripts/screenshot.py` regenerates the images in this README.
+After uninstalling, remove the `dashboard` entries under `hub.services` and `hub.loadRoles` from your Z2JH config and upgrade the hub. History lives in memory, so an upgrade or restart starts the charts from empty. The dashboard runs as a single replica; a short gap during upgrades is expected.
 
-Releases: push a `v*` tag. CI builds a multi-arch image and the Helm chart, publishes both to GHCR, and rebuilds the live demo on GitHub Pages.
+## Troubleshooting
+
+Each data source shows a status light in the page header; hover it for the error. Logs: `kubectl -n jhub logs deploy/jupyterhub-dashboard`. Common problems, from "404 on /services/dashboard/" to "node panels are empty", are covered in [docs/troubleshooting.md](docs/troubleshooting.md).
+
+## Privacy
+
+Anyone who can open the dashboard sees **every** user's name, server state, activity times, profile, resource use and volumes, plus recent namespace events. Grant `access:services!service=dashboard` accordingly. The dashboard stores nothing on disk, sets one session cookie for the viewer, and exported OpenTelemetry metrics carry node and component names but no user names.
+
+---
+
+## Contributing
+
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers the project layout, local setup (including a no-cluster demo mode and a full Z2JH on kind), tests and the release process. [docs/architecture.md](docs/architecture.md) explains how the pieces fit together. Please report security issues privately as described in [SECURITY.md](SECURITY.md).
+
+Quick start:
+
+```sh
+cd frontend && npm install && npm run build          # the backend serves this build
+cd ../backend && uv venv && uv pip install -e '.[dev,otel]'
+.venv/bin/python -m jupyterhub_k8s_dashboard --demo  # http://localhost:8000
+```
+
+The demo mode does not fake the final page. It generates the raw Kubernetes objects, hub users and Prometheus text a real deployment would produce and runs them through the same code as a live cluster.
 
 ## License
 

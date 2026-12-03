@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest a panel, check or integration
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: What are you trying to see or catch in your deployment?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like the dashboard to show or do?
+  - type: textarea
+    id: data
+    attributes:
+      label: Where would the data come from?
+      description: Kubernetes objects, hub API, /hub/metrics, metrics-server... (optional)
