@@ -22,6 +22,8 @@ Upgrade with `helm upgrade` and the same arguments. To remove it, run `helm unin
 
 ## Values
 
+The chart ships a `values.schema.json`: unknown keys and wrong types fail `helm install` and `helm template` instead of being silently ignored.
+
 ### JupyterHub connection
 
 | Key | Default | Description |
@@ -56,7 +58,23 @@ Upgrade with `helm upgrade` and the same arguments. To remove it, run `helm unin
 | `logLevel` | `INFO` | Python log level. |
 | `otel.endpoint` | `""` | OTLP/HTTP endpoint (for example `http://alloy.monitoring:4318`). Empty disables export. |
 | `otel.serviceName` | `jupyterhub-k8s-dashboard` | `service.name` on exported metrics and traces. |
+| `nodes.selector` | `""` | Label selector for the nodes to show. Empty: nodes labelled `hub.jupyter.org/node-purpose`, plus any node running a pod from the hub's namespace. Set it on a shared cluster with unlabelled pools, for example `cloud.google.com/gke-nodepool in (jupyter-core,jupyter-user)`. |
 | `extraEnv` | `[]` | Extra environment variables, as a list of `{name, value}` or `valueFrom` entries. See [Environment variables](#environment-variables). |
+
+### Metrics
+
+| Key | Default | Description |
+|---|---|---|
+| `metrics.enabled` | `true` | Serve Prometheus metrics at `/metrics` on the pod (no user names in them). |
+| `metrics.serviceMonitor.enabled` | `false` | Create a prometheus-operator `ServiceMonitor`. |
+| `metrics.serviceMonitor.interval`, `.scrapeTimeout` | `30s`, `10s` | |
+| `metrics.serviceMonitor.labels` | `{}` | Labels your Prometheus selects ServiceMonitors by, e.g. `{release: kube-prometheus-stack}`. |
+| `metrics.prometheusRule.enabled` | `false` | Create a `PrometheusRule` with the alerts listed in the [main README](../../README.md#alerts). |
+| `metrics.prometheusRule.labels` | `{}` | Labels on the PrometheusRule object. |
+| `metrics.prometheusRule.alertLabels` | `{}` | Labels added to every alert, for routing. |
+| `metrics.prometheusRule.extraRules` | `[]` | More rules in PrometheusRule format. |
+| `metrics.scrapeAnnotations` | `false` | Add `prometheus.io/scrape` annotations to the pod. |
+| `metrics.allowFrom` | `[]` | NetworkPolicy `from` peers allowed to reach `/metrics`, e.g. `[{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]`. |
 
 ### Kubernetes objects
 
@@ -74,7 +92,7 @@ Upgrade with `helm upgrade` and the same arguments. To remove it, run `helm unin
 | `rbac.clusterWide` | `true` | A ClusterRole to list nodes and node metrics. With `false`, node panels stay empty and everything namespaced still works. |
 | `rbac.allNamespacePods` | `true` | Also list pods in all namespaces, to compute how much of each node is requested. The dashboard keeps only each pod's node, phase and requests, but the permission lets its ServiceAccount read full pod specs cluster-wide. With `false`, node requests count only the hub's namespace. |
 | `networkPolicy.enabled` | `true` | Allow ingress only from the Z2JH proxy pods (`app: jupyterhub`, `component: proxy`). |
-| `networkPolicy.extraIngress` | `[]` | Extra `ingress` rules appended to the policy, for example for a Prometheus scraper or an ingress controller. |
+| `networkPolicy.extraIngress` | `[]` | Extra `ingress` rules appended to the policy, for example for an ingress controller. For Prometheus, `metrics.allowFrom` is simpler. |
 | `resources` | requests `20m` CPU / `96Mi`, limit `384Mi` | Container resources. Memory grows with the number of users and `historyHours`. |
 | `podSecurityContext` | non-root (65534), `RuntimeDefault` seccomp | |
 | `securityContext` | read-only root FS, no privilege escalation, all capabilities dropped | |
@@ -95,6 +113,7 @@ Settings without a chart value can be set through `extraEnv`:
 | `JUPYTERHUB_BASE_URL_HUB` | `<hub.baseUrl>hub/` | The hub's public path, if it differs from the usual layout. |
 | `K8S_REQUEST_TIMEOUT` | `30` | Seconds to wait for one Kubernetes API response. A poll that takes much longer is abandoned and `/healthz` fails until data is fresh again. |
 | `FULL_USER_LIST_EVERY` | `4` | Fetch every hub user (for totals and orphaned volumes) every N polls; users with active servers are fetched every poll. |
+| `METRICS_ENABLED`, `NODE_SELECTOR` | `true`, `""` | Set by `metrics.enabled` and `nodes.selector`. |
 | `OTEL_*` | | Standard OpenTelemetry SDK variables, for example `OTEL_EXPORTER_OTLP_HEADERS` for authentication. |
 
 ## Permissions

@@ -52,6 +52,15 @@ function NodeCard({ n, now }: { n: NodeInfo; now: number }) {
           {gib(n.requested.memory)}/{gib(n.allocatable.memory)}G
         </span>
       </div>
+      {(n.allocatable.gpu ?? 0) > 0 && (
+        <div className="node-meter">
+          <span>GPU</span>
+          <Meter value={n.requested.gpu ?? 0} max={n.allocatable.gpu ?? 0} label="GPUs requested of allocatable" />
+          <span className="mono">
+            {n.requested.gpu ?? 0}/{n.allocatable.gpu}
+          </span>
+        </div>
+      )}
       <div className="node-pods">
         <span>
           <b>{n.user_pods}</b> user servers

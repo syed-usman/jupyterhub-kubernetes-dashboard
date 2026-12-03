@@ -84,6 +84,14 @@ class Settings(BaseSettings):
     all_namespace_pods: bool = Field(True, validation_alias=_env("READ_ALL_NAMESPACE_PODS"))
     # Seconds to wait for one Kubernetes API response.
     k8s_timeout: float = Field(30.0, validation_alias=_env("K8S_REQUEST_TIMEOUT"))
+    # Label selector for the nodes to show, e.g. "cloud.google.com/gke-nodepool in (core,user)".
+    # Empty: nodes labelled hub.jupyter.org/node-purpose, plus any node running a pod
+    # from the hub's namespace (the image puller runs on every user node).
+    node_selector: str = Field("", validation_alias=_env("NODE_SELECTOR"))
+
+    # --- Metrics ----------------------------------------------------------
+    # Serve the derived signals in Prometheus format at /metrics (no user names in it).
+    metrics_enabled: bool = Field(True, validation_alias=_env("METRICS_ENABLED"))
 
     # --- Behaviour --------------------------------------------------------
     # Seconds of inactivity before jupyterhub-idle-culler stops a server (Z2JH cull.timeout).

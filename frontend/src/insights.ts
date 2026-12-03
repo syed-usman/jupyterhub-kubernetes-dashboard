@@ -1,5 +1,6 @@
 // Turns a snapshot into the short list of things an operator should look at.
 import {
+  GPU_IDLE_S,
   MAX_LISTED_BROKEN,
   MIN_SPAWNS_FOR_RATE,
   NEAR_CULL_FRACTION,
@@ -9,7 +10,7 @@ import {
   USER_MEMORY_WARNING,
 } from "./constants";
 import { bytes, duration, secondsSince, shortImage } from "./format";
-import type { NodeInfo, Snapshot } from "./types";
+import type { NodeInfo, ServerInfo, Snapshot } from "./types";
 
 export type Severity = "critical" | "warning" | "info";
 
@@ -38,6 +39,27 @@ export function userMemoryRequested(nodes: NodeInfo[]): {
   const allocatable = un.reduce((a, n) => a + (n.allocatable.memory ?? 0), 0);
   const requested = un.reduce((a, n) => a + (n.requested.memory ?? 0), 0);
   return { requested, allocatable, ratio: allocatable ? requested / allocatable : null, nodes: un.length };
+}
+
+/** GPUs requested / allocatable over ready user nodes that have GPUs. */
+export function userGpus(nodes: NodeInfo[]): { requested: number; allocatable: number; nodes: number } {
+  const gn = userNodes(nodes).filter((n) => n.ready && (n.allocatable.gpu ?? 0) > 0);
+  return {
+    requested: gn.reduce((a, n) => a + (n.requested.gpu ?? 0), 0),
+    allocatable: gn.reduce((a, n) => a + (n.allocatable.gpu ?? 0), 0),
+    nodes: gn.length,
+  };
+}
+
+/** Running servers that hold GPUs and have been idle for at least GPU_IDLE_S. */
+export function idleGpuServers(s: Snapshot): ServerInfo[] {
+  const now = Date.parse(s.generated_at);
+  return s.servers.filter(
+    (x) =>
+      x.state === "running" &&
+      (x.pod?.requests.gpu ?? 0) > 0 &&
+      (secondsSince(x.last_activity, now) ?? 0) >= GPU_IDLE_S,
+  );
 }
 
 /** Idle time as a fraction of the cull timeout, or null when culling is off or unknown. */
@@ -149,6 +171,28 @@ export function issues(s: Snapshot): Issue[] {
       title: `User nodes ${Math.round(100 * mem.ratio)}% memory requested`,
       detail: "Close to full: the next spawns may need a new node.",
       anchor: "nodes",
+    });
+  }
+
+  const gpu = userGpus(s.nodes);
+  const idleGpu = idleGpuServers(s);
+  if (gpu.allocatable > 0 && gpu.requested >= gpu.allocatable) {
+    out.push({
+      severity: "warning",
+      title: `All ${gpu.allocatable} GPUs are taken`,
+      detail: idleGpu.length
+        ? "The next GPU server will wait for a node. Some holders are idle (below)."
+        : "The next GPU server will wait for a GPU node to be added.",
+      anchor: "nodes",
+    });
+  }
+  if (idleGpu.length) {
+    const n = idleGpu.reduce((a, x) => a + (x.pod?.requests.gpu ?? 0), 0);
+    out.push({
+      severity: gpu.requested >= gpu.allocatable ? "warning" : "info",
+      title: `${idleGpu.length} idle server${idleGpu.length > 1 ? "s" : ""} holding ${n} GPU${n > 1 ? "s" : ""}`,
+      detail: `Idle for more than ${duration(GPU_IDLE_S)}: ${idleGpu.map((x) => x.user).join(", ")}`,
+      anchor: "servers",
     });
   }
 

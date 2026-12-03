@@ -1,0 +1,106 @@
+{{- if and .Values.metrics.enabled .Values.metrics.prometheusRule.enabled }}
+{{- $ns := printf "namespace=%q" .Release.Namespace -}}
+{{- $labels := .Values.metrics.prometheusRule.alertLabels -}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "jhdash.fullname" . }}
+  labels:
+    {{- include "jhdash.labels" . | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: jupyterhub-dashboard
+      rules:
+        - alert: JupyterHubComponentUnready
+          expr: max by (namespace, component) (jupyterhub_dashboard_components_unready{ {{- $ns -}} }) > 0
+          for: 10m
+          labels:
+            severity: warning
+            {{- with $labels }}{{ toYaml . | nindent 12 }}{{ end }}
+          annotations:
+            summary: {{ `JupyterHub {{ $labels.component }} has {{ $value }} unready pod(s)` | quote }}
+            description: {{ `A Zero to JupyterHub component in {{ $labels.namespace }} has had fewer ready pods than desired for 10 minutes.` | quote }}
+        - alert: JupyterHubNoHeadroom
+          expr: |
+            jupyterhub_dashboard_placeholders_desired{ {{- $ns -}} } > 0
+            and jupyterhub_dashboard_placeholders_ready{ {{- $ns -}} } == 0
+          for: 20m
+          labels:
+            severity: warning
+            {{- with $labels }}{{ toYaml . | nindent 12 }}{{ end }}
+          annotations:
+            summary: {{ `No user placeholders running in {{ $labels.namespace }}` | quote }}
+            description: New users wait for the cluster autoscaler to add a node before their server can start.
+        - alert: JupyterHubOrphanedUserPods
+          expr: jupyterhub_dashboard_servers{ {{- $ns -}} ,state="orphaned"} > 0
+          for: 30m
+          labels:
+            severity: warning
+            {{- with $labels }}{{ toYaml . | nindent 12 }}{{ end }}
+          annotations:
+            summary: {{ `{{ $value }} user pod(s) the hub does not know about in {{ $labels.namespace }}` | quote }}
+            description: These pods still hold node capacity. Check them on the dashboard and delete them if they should not run.
+        - alert: JupyterHubGPUsExhausted
+          expr: |
+            sum by (namespace) (jupyterhub_dashboard_user_nodes_gpu_allocatable{ {{- $ns -}} }) > 0
+            and sum by (namespace) (jupyterhub_dashboard_user_nodes_gpu_requested{ {{- $ns -}} })
+              >= sum by (namespace) (jupyterhub_dashboard_user_nodes_gpu_allocatable{ {{- $ns -}} })
+          for: 15m
+          labels:
+            severity: warning
+            {{- with $labels }}{{ toYaml . | nindent 12 }}{{ end }}
+          annotations:
+            summary: {{ `Every GPU on the JupyterHub user nodes in {{ $labels.namespace }} is requested` | quote }}
+            description: The next GPU server waits for a node. Idle servers holding GPUs are listed on the dashboard.
+        - alert: JupyterHubIdleGPUServers
+          expr: jupyterhub_dashboard_servers_gpu_idle{ {{- $ns -}} } > 0
+          for: 1h
+          labels:
+            severity: info
+            {{- with $labels }}{{ toYaml . | nindent 12 }}{{ end }}
+          annotations:
+            summary: {{ `{{ $value }} idle JupyterHub server(s) holding GPUs in {{ $labels.namespace }}` | quote }}
+            description: Servers have held GPUs for over an hour while idle for 30 minutes or more.
+        - alert: JupyterHubImagesNotPrePulled
+          expr: jupyterhub_dashboard_images_missing{ {{- $ns -}} } > 0
+          for: 30m
+          labels:
+            severity: info
+            {{- with $labels }}{{ toYaml . | nindent 12 }}{{ end }}
+          annotations:
+            summary: {{ `{{ $value }} pre-pulled image(s) missing from user nodes in {{ $labels.namespace }}` | quote }}
+            description: First spawns on those nodes will be slow.
+        - alert: JupyterHubSlowSpawns
+          expr: jupyterhub_dashboard_spawn_duration_p95_seconds{ {{- $ns -}} } > 300
+          for: 30m
+          labels:
+            severity: info
+            {{- with $labels }}{{ toYaml . | nindent 12 }}{{ end }}
+          annotations:
+            summary: {{ `JupyterHub p95 spawn time is {{ $value | humanizeDuration }} in {{ $labels.namespace }}` | quote }}
+            description: Measured since the hub started, from the hub's own spawn-duration histogram.
+        - alert: JupyterHubDashboardSourceDown
+          expr: jupyterhub_dashboard_source_up{ {{- $ns -}} ,source!="metrics_server"} == 0
+          for: 10m
+          labels:
+            severity: warning
+            {{- with $labels }}{{ toYaml . | nindent 12 }}{{ end }}
+          annotations:
+            summary: {{ `The JupyterHub dashboard cannot read {{ $labels.source }} in {{ $labels.namespace }}` | quote }}
+            description: The dashboard's status lights show the error; other alerts based on this source may be silent.
+        - alert: JupyterHubDashboardStale
+          expr: jupyterhub_dashboard_snapshot_age_seconds{ {{- $ns -}} } > 300
+          for: 5m
+          labels:
+            severity: warning
+            {{- with $labels }}{{ toYaml . | nindent 12 }}{{ end }}
+          annotations:
+            summary: {{ `The JupyterHub dashboard in {{ $labels.namespace }} has not collected data for {{ $value | humanizeDuration }}` | quote }}
+            description: Every other JupyterHub dashboard alert is based on old data until this resolves.
+        {{- with .Values.metrics.prometheusRule.extraRules }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}

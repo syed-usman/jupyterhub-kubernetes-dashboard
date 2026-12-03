@@ -12,6 +12,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 
 from kubernetes.utils import parse_quantity
@@ -102,16 +103,45 @@ def quantity(q: Any) -> float | None:
     """A Kubernetes quantity as a float; None (logged once) if it can't be parsed."""
     if q in (None, ""):
         return None
+    return _parse(str(q))
+
+
+@lru_cache(maxsize=4096)
+def _parse(q: str) -> float | None:
+    # A cluster has few distinct quantities ("250m", "1Gi", ...) repeated thousands of times.
     try:
-        return float(parse_quantity(str(q)))
+        return float(parse_quantity(q))
     except (ValueError, TypeError, ArithmeticError):
-        if str(q) not in _bad_quantities:
-            _bad_quantities.add(str(q))
+        if q not in _bad_quantities:
+            _bad_quantities.add(q)
             log.warning("Ignoring unparseable quantity %r", q)
         return None
 
 
 cpu = mem = quantity
+
+# Extended resources that are GPUs (or slices of one).
+GPU_RESOURCES = frozenset(
+    {"nvidia.com/gpu", "amd.com/gpu", "gpu.intel.com/i915", "gpu.intel.com/xe"}
+)
+GPU_PREFIXES = ("nvidia.com/mig-",)
+
+
+def is_gpu(resource: str) -> bool:
+    return resource in GPU_RESOURCES or resource.startswith(GPU_PREFIXES)
+
+
+def gpus(resources: dict | None) -> float | None:
+    """Total GPU devices in a requests/limits/allocatable dict; None if it names none."""
+    vals = [quantity(v) for k, v in (resources or {}).items() if is_gpu(k)]
+    return _sum(vals) if vals else None
+
+
+def container_gpus(c: dict) -> float | None:
+    # For extended resources a limit alone implies an equal request.
+    res = c.get("resources") or {}
+    req = gpus(res.get("requests"))
+    return req if req is not None else gpus(res.get("limits"))
 
 
 def _sum(values: Iterable[float | None]) -> float | None:
@@ -166,6 +196,7 @@ def pod_resources(pod: dict) -> tuple[Resources, Resources]:
             mem(((c.get("resources") or {}).get("requests") or {}).get("memory"))
             for c in containers
         ),
+        gpu=_sum(container_gpus(c) for c in containers),
     )
     lim = Resources(
         cpu=_sum(
@@ -174,13 +205,14 @@ def pod_resources(pod: dict) -> tuple[Resources, Resources]:
         memory=_sum(
             mem(((c.get("resources") or {}).get("limits") or {}).get("memory")) for c in containers
         ),
+        gpu=_sum(gpus((c.get("resources") or {}).get("limits")) for c in containers),
     )
     return req, lim
 
 
-def _requests(c: dict) -> tuple[float, float]:
+def _requests(c: dict) -> tuple[float, float, float]:
     r = (c.get("resources") or {}).get("requests") or {}
-    return cpu(r.get("cpu")) or 0.0, mem(r.get("memory")) or 0.0
+    return cpu(r.get("cpu")) or 0.0, mem(r.get("memory")) or 0.0, container_gpus(c) or 0.0
 
 
 def pod_effective_requests(pod: dict) -> Resources:
@@ -191,22 +223,25 @@ def pod_effective_requests(pod: dict) -> Resources:
     is each regular init container plus the sidecars started before it.
     """
     spec = pod.get("spec") or {}
+    apps = [_requests(c) for c in spec.get("containers") or []]
+    inits = [(_requests(c), c.get("restartPolicy")) for c in spec.get("initContainers") or []]
     totals = []
-    for i in (0, 1):
-        app = sum(_requests(c)[i] for c in spec.get("containers") or [])
+    for i in (0, 1, 2):
+        app = sum(r[i] for r in apps)
         sidecars = 0.0
         init_peak = 0.0
-        for c in spec.get("initContainers") or []:
-            r = _requests(c)[i]
-            if c.get("restartPolicy") == "Always":
+        for req, policy in inits:
+            r = req[i]
+            if policy == "Always":
                 sidecars += r
                 init_peak = max(init_peak, sidecars)
             else:
                 init_peak = max(init_peak, sidecars + r)
         overhead = spec.get("overhead") or {}
-        extra = (cpu if i == 0 else mem)(overhead.get("cpu" if i == 0 else "memory")) or 0.0
+        # Pod overhead covers CPU and memory only (index 2 is GPUs).
+        extra = (quantity(overhead.get(("cpu", "memory")[i])) or 0.0) if i < 2 else 0.0
         totals.append(max(app + sidecars, init_peak) + extra)
-    return Resources(cpu=totals[0], memory=totals[1])
+    return Resources(cpu=totals[0], memory=totals[1], gpu=totals[2])
 
 
 def pod_info(pod: dict, usage: dict[str, Resources]) -> PodInfo:
@@ -397,10 +432,13 @@ def build_nodes(raw: ClusterRaw) -> list[NodeInfo]:
                 schedulable=not (n.get("spec") or {}).get("unschedulable", False),
                 kubelet_version=(status.get("nodeInfo") or {}).get("kubeletVersion"),
                 created=_ts(_meta(n).get("creationTimestamp")),
-                allocatable=Resources(cpu=cpu(alloc.get("cpu")), memory=mem(alloc.get("memory"))),
+                allocatable=Resources(
+                    cpu=cpu(alloc.get("cpu")), memory=mem(alloc.get("memory")), gpu=gpus(alloc)
+                ),
                 requested=Resources(
                     cpu=_sum(r.cpu for r in requested[name]) or 0.0,
                     memory=_sum(r.memory for r in requested[name]) or 0.0,
+                    gpu=_sum(r.gpu for r in requested[name]) or 0.0,
                 ),
                 usage=node_usage.get(name),
                 pods_allocatable=int(alloc.get("pods", 0) or 0),
@@ -433,8 +471,10 @@ def build_image_pull(raw: ClusterRaw, nodes: list[NodeInfo]) -> ImagePullStatus 
                 images.add(normalize_image(c["image"]))
         st = puller.get("status") or {}
         desired, ready = st.get("desiredNumberScheduled", 0) or 0, st.get("numberReady", 0) or 0
-    # Fall back to (and add) whatever user servers are actually running.
-    for p in raw.pods:
+    # Without a puller, fall back to whatever user servers are actually running. With one,
+    # only its list counts: other images (a custom image someone typed in) are not
+    # expected to be pre-pulled.
+    for p in raw.pods if not puller else []:
         if _labels(p).get("component") == SINGLEUSER:
             for c in (p.get("spec") or {}).get("containers") or []:
                 if c.get("image"):
@@ -720,4 +760,6 @@ def history_point(s: Snapshot) -> HistoryPoint:
         mem_used=sum(used_mem) if used_mem else None,
         mem_requested=sum(n.requested.memory or 0 for n in nodes),
         mem_allocatable=sum(n.allocatable.memory or 0 for n in nodes),
+        gpu_requested=sum(n.requested.gpu or 0 for n in nodes),
+        gpu_allocatable=sum(n.allocatable.gpu or 0 for n in nodes),
     )

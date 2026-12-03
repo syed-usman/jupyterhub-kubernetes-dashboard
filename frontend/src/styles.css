@@ -220,7 +220,7 @@ h1 span {
 /* --- KPIs ------------------------------------------------------------------ */
 .kpis {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--kpi-cols, 6), minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 12px;
 }

@@ -69,7 +69,10 @@ class Collector:
             load_kube_config()
             s = self.settings
             self._reader = ClusterReader(
-                s.namespace, all_namespace_pods=s.all_namespace_pods, timeout=s.k8s_timeout
+                s.namespace,
+                all_namespace_pods=s.all_namespace_pods,
+                timeout=s.k8s_timeout,
+                node_selector=s.node_selector,
             )
             self.hub = HubClient(s.hub_api_url, s.hub_internal_url, s.hub_api_token)
         try:

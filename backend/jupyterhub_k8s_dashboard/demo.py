@@ -89,11 +89,15 @@ LAST = "abcdefghijklmnoprstvwz"
 IMG_DEFAULT = "quay.io/jupyterhub/k8s-singleuser-sample:4.4.5"
 IMG_SCIPY = "quay.io/jupyter/scipy-notebook:2026-11-30"
 IMG_R = "quay.io/jupyter/r-notebook:2026-11-30"
+IMG_GPU = "quay.io/jupyter/pytorch-notebook:cuda12-2026-11-30"
 PROFILES = {  # slug: (image, cpu request, mem request, cpu limit, mem limit)
     "standard": (IMG_DEFAULT, 0.25, 2 * GI, 2, 4 * GI),
     "datascience": (IMG_SCIPY, 0.5, 4 * GI, 4, 8 * GI),
     "r": (IMG_R, 0.25, 2 * GI, 2, 4 * GI),
+    "gpu": (IMG_GPU, 2, 16 * GI, 8, 32 * GI),
 }
+GPU_PROFILES = {"gpu": 1}  # slug -> nvidia.com/gpu per server
+ALL_IMAGES = [IMG_DEFAULT, IMG_SCIPY, IMG_R, IMG_GPU]
 
 
 def _h(*parts: object) -> float:
@@ -130,7 +134,9 @@ class DemoCluster:
         self.users[0] = "ada.k"
         self.order = self.users[:]
         rnd.shuffle(self.order)
-        self.profile = {u: rnd.choices(list(PROFILES), weights=[6, 3, 1])[0] for u in self.users}
+        self.profile = {
+            u: rnd.choices(list(PROFILES), weights=[6, 3, 1, 1.5])[0] for u in self.users
+        }
         self.group = {
             u: ("staff" if u in self.admins else rnd.choice(["cohort-2026-11", "cohort-2026-12"]))
             for u in self.users
@@ -151,32 +157,37 @@ class DemoCluster:
             age: timedelta,
             cordoned: bool = False,
             images: list[str] | None = None,
+            gpus: int = 0,
+            pool: str | None = None,
         ) -> dict:
+            alloc = {
+                "cpu": f"{cpu * 1000 - 300}m",
+                "memory": f"{mem_gi * 1024 - 1700}Mi",
+                "pods": "110",
+            }
+            if gpus:
+                alloc["nvidia.com/gpu"] = str(gpus)
             return {
                 "metadata": {
                     "name": name,
                     "creationTimestamp": _iso(now - age),
                     "labels": {
                         "hub.jupyter.org/node-purpose": purpose,
-                        "cloud.google.com/gke-nodepool": f"{purpose}-pool",
+                        "cloud.google.com/gke-nodepool": pool or f"{purpose}-pool",
                         "node.kubernetes.io/instance-type": itype,
                         "topology.kubernetes.io/zone": zone,
                     },
                 },
                 "spec": {"unschedulable": cordoned},
                 "status": {
-                    "allocatable": {
-                        "cpu": f"{cpu * 1000 - 300}m",
-                        "memory": f"{mem_gi * 1024 - 1700}Mi",
-                        "pods": "110",
-                    },
+                    "allocatable": alloc,
                     "conditions": [{"type": "Ready", "status": "True"}],
                     "nodeInfo": {"kubeletVersion": "v1.33.4-gke.1200"},
                     "images": [{"names": [i]} for i in (images or [])],
                 },
             }
 
-        all_imgs = [IMG_DEFAULT, IMG_SCIPY, IMG_R]
+        all_imgs = ALL_IMAGES
         return [
             node(
                 "gke-core-pool-7f3a",
@@ -228,6 +239,30 @@ class DemoCluster:
                 timedelta(minutes=23),
                 images=[IMG_DEFAULT, IMG_R],
             ),
+            node(
+                "gke-gpu-pool-4a11",
+                "user",
+                24,
+                96,
+                "g2-standard-24",
+                "europe-west3-a",
+                timedelta(days=9),
+                images=all_imgs,
+                gpus=2,
+                pool="gpu-pool",
+            ),
+            node(
+                "gke-gpu-pool-8c3e",
+                "user",
+                24,
+                96,
+                "g2-standard-24",
+                "europe-west3-b",
+                timedelta(days=9),
+                images=all_imgs,
+                gpus=2,
+                pool="gpu-pool",
+            ),
         ]
 
     @staticmethod
@@ -250,6 +285,7 @@ class DemoCluster:
         annotations: dict | None = None,
         claim: str | None = None,
         init_images: list[str] | None = None,
+        gpu: int = 0,
     ) -> dict:
         res: dict = {"requests": {"cpu": f"{int(cpu * 1000)}m", "memory": str(int(mem))}}
         if cpu_lim or mem_lim:
@@ -257,6 +293,9 @@ class DemoCluster:
                 "cpu": f"{int((cpu_lim or cpu) * 1000)}m",
                 "memory": str(int(mem_lim or mem)),
             }
+        if gpu:
+            # Like most GPU profiles: only a limit, which implies an equal request.
+            res.setdefault("limits", {})["nvidia.com/gpu"] = str(gpu)
         state: dict = (
             {"running": {}}
             if ready
@@ -388,7 +427,7 @@ class DemoCluster:
             fresh = n.endswith("e1c8")
             pods.append(
                 self._pod(
-                    f"continuous-image-puller-{'abcde'[i]}{i}k9z",
+                    f"continuous-image-puller-{'abcdefgh'[i]}{i}k9z",
                     lbl("continuous-image-puller"),
                     n,
                     "registry.k8s.io/pause:3.10",
@@ -396,7 +435,7 @@ class DemoCluster:
                     0,
                     0,
                     ready=not fresh,
-                    waiting="Init:0/3" if fresh else None,
+                    waiting=f"Init:0/{len(ALL_IMAGES)}" if fresh else None,
                     phase="Pending" if fresh else "Running",
                 )
             )
@@ -405,7 +444,9 @@ class DemoCluster:
         n_online = round(len(self.users) * 0.62 * load_curve(now))
         online = self.order[:n_online]
         volumes_mounted = set()
-        node_load: dict[str, float] = {n: 0.0 for n in sched_nodes}
+        gpu_nodes = [n for n in sched_nodes if "gpu-pool" in n]
+        node_load: dict[str, float] = {n: 0.0 for n in sched_nodes if n not in gpu_nodes}
+        gpu_free: dict[str, int] = {n: 2 for n in gpu_nodes}
         spawning = set(online[-2:]) if n_online > 6 else set()
         crash_user = online[3] if n_online > 10 else None
 
@@ -423,11 +464,19 @@ class DemoCluster:
                 last_act = now - timedelta(seconds=idle_s)
                 last_seen = last_act
                 slug = self.profile[u]
+                gpu = GPU_PROFILES.get(slug, 0)
+                free = [n for n in gpu_nodes if gpu_free[n] >= gpu] if gpu else []
+                if gpu and not free:
+                    slug, gpu = "standard", 0  # every GPU is taken: they settle for CPU
                 image, c_req, m_req, c_lim, m_lim = PROFILES[slug]
                 is_spawning = u in spawning
-                node = min(node_load, key=lambda n: node_load[n] + 0.01 * _h(u, n))
+                if gpu:
+                    node = max(free, key=lambda n: gpu_free[n] + 0.01 * _h(u, n))
+                    gpu_free[node] -= gpu
+                else:
+                    node = min(node_load, key=lambda n: node_load[n] + 0.01 * _h(u, n))
                 pending_unsched = is_spawning and u == online[-1] and slug == "datascience"
-                if not pending_unsched:
+                if not pending_unsched and not gpu:
                     node_load[node] += c_req
                 pod_name = f"jupyter-{u.replace('.', '-2e')}"
                 claim = f"claim-{u.replace('.', '-2e')}"
@@ -458,6 +507,7 @@ class DemoCluster:
                             "hub.jupyter.org/servername": "",
                         },
                         claim=claim,
+                        gpu=gpu,
                     )
                 )
                 if not is_spawning and not crashing:
@@ -533,7 +583,8 @@ class DemoCluster:
             )
 
         # --- user placeholders: room for the next users; pending ones mean "no headroom"
-        free = sum(8 - 0.3 - node_load[n] for n in sched_nodes)
+        cpu_nodes = list(node_load)
+        free = sum(8 - 0.3 - node_load[n] for n in cpu_nodes)
         placeholders_ready = max(0, min(4, int(free // 1.0)))
         for i in range(4):
             ready = i < placeholders_ready
@@ -541,7 +592,7 @@ class DemoCluster:
                 self._pod(
                     f"user-placeholder-{i}",
                     lbl("user-placeholder"),
-                    sched_nodes[i % len(sched_nodes)] if ready else None,
+                    cpu_nodes[i % len(cpu_nodes)] if ready else None,
                     "registry.k8s.io/pause:3.10",
                     now - timedelta(hours=2),
                     1.0,
@@ -590,7 +641,7 @@ class DemoCluster:
                 len(user_nodes),
                 len(user_nodes) - 1,
                 ["registry.k8s.io/pause:3.10"],
-                init_images=[IMG_DEFAULT, IMG_SCIPY, IMG_R],
+                init_images=ALL_IMAGES,
             )
         ]
         statefulsets = [

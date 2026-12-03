@@ -2,8 +2,8 @@ apiVersion: v2
 name: jupyterhub-dashboard
 description: A read-only operations dashboard for Zero to JupyterHub deployments
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "0.2.0"
 home: https://github.com/syed-usman/jupyterhub-kubernetes-dashboard
 icon: https://raw.githubusercontent.com/syed-usman/jupyterhub-kubernetes-dashboard/main/docs/images/logo.svg
 sources:
@@ -14,6 +14,38 @@ keywords:
   - kubernetes
   - dashboard
   - monitoring
+  - prometheus
+  - gpu
 maintainers:
   - name: Syed Usman Kaleem
     url: https://github.com/syed-usman
+annotations:
+  artifacthub.io/license: BSD-3-Clause
+  artifacthub.io/category: monitoring-logging
+  artifacthub.io/operator: "false"
+  artifacthub.io/prerelease: "false"
+  artifacthub.io/signKey: |
+    fingerprint: keyless
+    url: https://github.com/syed-usman/jupyterhub-kubernetes-dashboard/blob/main/SECURITY.md#verifying-releases
+  artifacthub.io/links: |
+    - name: Live demo
+      url: https://syed-usman.github.io/jupyterhub-kubernetes-dashboard/
+    - name: Zero to JupyterHub
+      url: https://z2jh.jupyter.org
+  artifacthub.io/images: |
+    - name: dashboard
+      image: ghcr.io/syed-usman/jupyterhub-kubernetes-dashboard:0.2.0
+      platforms: [linux/amd64, linux/arm64]
+  artifacthub.io/changes: |
+    - kind: added
+      description: Prometheus /metrics endpoint, optional ServiceMonitor and PrometheusRule with alerts
+    - kind: added
+      description: GPU requests and capacity per node and server, idle-GPU and GPUs-exhausted warnings
+    - kind: added
+      description: nodes.selector, and only nodes relevant to the hub are shown
+    - kind: changed
+      description: Pods in other namespaces are listed only for the relevant nodes
+    - kind: added
+      description: values.schema.json rejects unknown or mistyped values
+    - kind: fixed
+      description: Custom images are no longer reported as not pre-pulled

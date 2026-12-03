@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { GiB } from "./constants";
 import { bytes, cores, duration, niceMax, pct } from "./format";
-import { cullFraction, issues, userMemoryRequested, userNodes } from "./insights";
+import { cullFraction, idleGpuServers, issues, userGpus, userMemoryRequested, userNodes } from "./insights";
 import type { NodeInfo, ServerInfo, Snapshot } from "./types";
 
 const NOW = "2026-12-03T10:00:00Z";
@@ -70,6 +70,50 @@ function snapshot(over: Partial<Snapshot> = {}): Snapshot {
     ...over,
   };
 }
+
+describe("GPUs", () => {
+  const gpuNode = (requested: number) =>
+    node("gpu-1", "user", {
+      allocatable: { cpu: 24, memory: 96 * GiB, gpu: 2 },
+      requested: { cpu: 4, memory: 32 * GiB, gpu: requested },
+    });
+  const gpuServer = (user: string, idleMinutes: number) =>
+    server(user, {
+      last_activity: minutesAgo(idleMinutes),
+      pod: {
+        name: `jupyter-${user}`,
+        phase: "Running",
+        ready: true,
+        restarts: 0,
+        node: "gpu-1",
+        created: minutesAgo(120),
+        image: "pytorch",
+        reason: null,
+        requests: { cpu: 2, memory: 16 * GiB, gpu: 1 },
+        limits: { cpu: 8, memory: 32 * GiB, gpu: 1 },
+        usage: null,
+      },
+    });
+
+  it("counts GPUs on user nodes only", () => {
+    expect(userGpus([node("core-1", "core"), gpuNode(1)])).toEqual({ requested: 1, allocatable: 2, nodes: 1 });
+    expect(userGpus([node("user-1", "user")]).allocatable).toBe(0);
+  });
+
+  it("warns when every GPU is taken and names idle holders", () => {
+    const s = snapshot({ nodes: [gpuNode(2)], servers: [gpuServer("ana", 45), gpuServer("ben", 2)] });
+    expect(idleGpuServers(s).map((x) => x.user)).toEqual(["ana"]);
+    const titles = issues(s).map((i) => i.title);
+    expect(titles).toContain("All 2 GPUs are taken");
+    expect(titles).toContain("1 idle server holding 1 GPU");
+  });
+
+  it("stays quiet without GPUs or when there is room", () => {
+    expect(issues(snapshot()).some((i) => i.title.includes("GPU"))).toBe(false);
+    const s = snapshot({ nodes: [gpuNode(1)], servers: [gpuServer("ben", 2)] });
+    expect(issues(s).some((i) => i.title.includes("GPU"))).toBe(false);
+  });
+});
 
 describe("format", () => {
   it("formats bytes, cores, percentages", () => {

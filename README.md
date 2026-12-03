@@ -16,7 +16,7 @@ It installs next to your existing hub with **ten lines of Z2JH config and one `h
 
 ## What you get
 
-**What needs attention, sorted by severity.** Components that are not ready, servers stuck spawning or crash-looping, nodes that are cordoned or not ready, images the pre-puller has not pulled yet, low headroom, servers about to be culled, and volumes that belong to deleted users.
+**What needs attention, sorted by severity.** Components that are not ready, servers stuck spawning or crash-looping, user pods the hub has lost track of, nodes that are cordoned or not ready, images the pre-puller has not pulled yet, low headroom, every GPU taken or held by idle servers, servers about to be culled, and volumes that belong to deleted users.
 
 ![Needs attention](docs/images/attention.png)
 
@@ -31,6 +31,10 @@ It installs next to your existing hub with **ten lines of Z2JH config and one `h
 **The chart's own components:** hub, proxy, autohttps, user-scheduler, the image pullers and the user placeholders, plus a **spawn-time histogram** from the hub's own metrics.
 
 ![Components and spawn time](docs/images/components-spawns.png)
+
+**GPUs, if you have them.** GPU requests and capacity per node and per server (`nvidia.com/gpu`, MIG slices, AMD and Intel GPUs), with a warning when every GPU is taken and a list of idle servers holding one.
+
+**Prometheus metrics and alerts.** The same signals at `/metrics`, with an optional ServiceMonitor and a PrometheusRule of ready-made alerts, so the page you check also becomes something that pages you. See [Metrics and alerts](#metrics-and-alerts).
 
 Also on the page: running and active servers over time, user-node capacity over time, which pre-pulled images are present on which node, every user volume with orphans flagged, and recent namespace events. There is a light theme too.
 
@@ -56,6 +60,7 @@ Also on the page: running and active servers over time, user-node capacity over 
 | Kubernetes | any version Z2JH supports; images for linux/amd64 and linux/arm64 |
 | Permissions | create a ClusterRole and ClusterRoleBinding, or set `rbac.clusterWide=false` |
 | metrics-server | optional, for live CPU and memory |
+| Prometheus | optional; prometheus-operator CRDs for the ServiceMonitor and PrometheusRule |
 
 Both steps use the namespace your hub runs in. Replace `jhub` below with your release name and namespace.
 
@@ -87,8 +92,11 @@ Z2JH generates the service's API token for you and keeps it in its `hub` Secret,
 ### 2. Install the dashboard
 
 ```sh
-helm install jupyterhub-dashboard oci://ghcr.io/syed-usman/charts/jupyterhub-dashboard -n jhub
+helm install jupyterhub-dashboard oci://ghcr.io/syed-usman/charts/jupyterhub-dashboard \
+  --version 0.2.0 -n jhub
 ```
+
+Pin `--version` so upgrades happen when you choose. The chart and image are signed; see [verifying releases](SECURITY.md#verifying-releases).
 
 ### 3. Open it
 
@@ -168,32 +176,108 @@ You can narrow access further with `adminOnly: true`, or `allowedUsers` / `allow
 - **Read-only.** The Kubernetes roles grant only `list`: on pods, PVCs, events, workloads and pod metrics in the hub's namespace, and cluster-wide on nodes, node metrics and **pods in all namespaces**. It needs every pod on a node to compute how much of that node is requested, and keeps only each pod's node, phase and resource requests. The permission itself still lets its ServiceAccount read other namespaces' pod specs, so if that is a concern set `rbac.allNamespacePods: false` (node requests then count only the hub's namespace) or `rbac.clusterWide: false` (no node panels). See the [chart README](charts/jupyterhub-dashboard/README.md#permissions) for each rule and why it exists.
 - **No Secrets.** The dashboard cannot read Secrets. Kubernetes injects its hub token as an environment variable from the `hub` Secret.
 - **The hub token** has only the four read scopes above. The dashboard cannot start or stop servers.
-- **Network:** a NetworkPolicy lets in only the Z2JH proxy pods (`networkPolicy.extraIngress` adds more). The pod carries `hub.jupyter.org/network-access-hub: "true"` so Z2JH's own policy lets it reach the hub.
+- **Network:** a NetworkPolicy lets in only the Z2JH proxy pods, plus scrapers you list in `metrics.allowFrom` (`networkPolicy.extraIngress` adds more). The pod carries `hub.jupyter.org/network-access-hub: "true"` so Z2JH's own policy lets it reach the hub.
+- **`/metrics`** needs no login but contains no user names, and it sits outside the service's path, so the hub's proxy never routes browser traffic to it.
 - Runs as non-root with a read-only root filesystem and all capabilities dropped.
 
 ---
 
-## OpenTelemetry
+## Metrics and alerts
 
-The dashboard can export what it computes, such as servers close to being culled, placeholder headroom and orphaned volumes, which Z2JH does not expose as metrics on its own. Point it at an OTLP endpoint, such as [Grafana Alloy](https://grafana.com/docs/alloy/) or an [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/), and you can graph and alert on them next to everything else:
+The dashboard computes things Z2JH does not expose as metrics on its own: servers about to be culled, placeholder headroom, GPUs held by idle servers, user pods the hub has lost track of, images missing from nodes. They are served in Prometheus format at `/metrics` on the pod, and can also be pushed over OpenTelemetry.
+
+### Prometheus
+
+With [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack) or any prometheus-operator setup:
+
+```yaml
+# values for the dashboard chart
+metrics:
+  serviceMonitor:
+    enabled: true
+    labels: {release: kube-prometheus-stack}   # whatever your Prometheus selects on
+  prometheusRule:
+    enabled: true
+    labels: {release: kube-prometheus-stack}
+  allowFrom:                                    # let Prometheus through the NetworkPolicy
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+```
+
+Without the operator, scrape the `jupyterhub-dashboard` Service on port 8000, path `/metrics`, or set `metrics.scrapeAnnotations: true` for annotation-based discovery.
+
+| Metric | Meaning |
+|---|---|
+| `jupyterhub_dashboard_servers{state}` | user servers running / spawning / stopping / orphaned (pods the hub does not know about) |
+| `jupyterhub_dashboard_servers_near_cull` | servers idle for ≥ 80% of the cull timeout |
+| `jupyterhub_dashboard_servers_gpu_idle` | servers holding GPUs and idle for 30 minutes or more |
+| `jupyterhub_dashboard_placeholders_ready`, `_desired` | user-placeholder pods, i.e. room for new users |
+| `jupyterhub_dashboard_components_unready{component}` | desired minus ready replicas per chart component |
+| `jupyterhub_dashboard_images_missing` | pre-pulled images missing, summed over user nodes |
+| `jupyterhub_dashboard_volumes_orphaned` | user volumes whose user no longer exists |
+| `jupyterhub_dashboard_user_nodes_{cpu,memory}_requested_ratio{node}` | requested / allocatable per user node |
+| `jupyterhub_dashboard_user_nodes_gpu_{requested,allocatable}{node}` | GPUs per user node |
+| `jupyterhub_dashboard_spawn_duration_p95_seconds` | p95 spawn time since the hub started |
+| `jupyterhub_dashboard_source_up{source}` | 1 if the Kubernetes API, hub API, hub metrics or metrics-server answered |
+| `jupyterhub_dashboard_snapshot_age_seconds` | time since the last successful poll |
+
+No metric carries a user name. The hub's own metrics (`jupyterhub_*` at `/hub/metrics`) complement these; the prefix keeps them apart.
+
+### Alerts
+
+`metrics.prometheusRule.enabled: true` installs these, scoped to the release's namespace. Add your own routing labels with `metrics.prometheusRule.alertLabels`, and more rules with `extraRules`.
+
+| Alert | Fires when | Severity |
+|---|---|---|
+| `JupyterHubComponentUnready` | a chart component has had unready pods for 10 minutes | warning |
+| `JupyterHubNoHeadroom` | placeholders are configured but none is running, for 20 minutes | warning |
+| `JupyterHubOrphanedUserPods` | user pods the hub does not know about, for 30 minutes | warning |
+| `JupyterHubGPUsExhausted` | every GPU on user nodes is requested, for 15 minutes | warning |
+| `JupyterHubIdleGPUServers` | servers have held GPUs while idle, for an hour | info |
+| `JupyterHubImagesNotPrePulled` | pre-pulled images missing from nodes, for 30 minutes | info |
+| `JupyterHubSlowSpawns` | p95 spawn time above 5 minutes, for 30 minutes | info |
+| `JupyterHubDashboardSourceDown` | the dashboard cannot read the Kubernetes or hub API, for 10 minutes | warning |
+| `JupyterHubDashboardStale` | no successful poll for 5 minutes | warning |
+
+The rules are checked and unit-tested with `promtool` in CI (`dev/check-alerts.sh`).
+
+### OpenTelemetry
+
+The same gauges (named `jupyterhub.servers`, `jupyterhub.servers.near_cull`, ...) can be pushed to an OTLP endpoint such as [Grafana Alloy](https://grafana.com/docs/alloy/) or an [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/), and the dashboard's HTTP API is traced:
 
 ```sh
 helm upgrade jupyterhub-dashboard oci://ghcr.io/syed-usman/charts/jupyterhub-dashboard -n jhub \
   --reuse-values --set otel.endpoint=http://alloy.monitoring:4318
 ```
 
-| Metric | Meaning |
-|---|---|
-| `jupyterhub.servers{state}` | user servers running / spawning / stopping / orphaned (pods the hub does not know about) |
-| `jupyterhub.servers.near_cull` | servers idle for ≥ 80% of the cull timeout |
-| `jupyterhub.placeholders.ready{desired}` | ready user-placeholder pods, i.e. room for new users |
-| `jupyterhub.components.unready{component}` | desired minus ready replicas per chart component |
-| `jupyterhub.images.missing` | pre-pulled images missing, summed over user nodes |
-| `jupyterhub.volumes.orphaned` | user volumes whose user no longer exists |
-| `jupyterhub.user_nodes.{cpu,memory}.requested_ratio{node}` | requested / allocatable per user node |
-| `jupyterhub.spawn.duration.p95` | p95 spawn time since the hub started |
+Standard `OTEL_*` environment variables work via `extraEnv`. Without an endpoint, nothing is exported.
 
-The dashboard's own HTTP API is traced too. Standard `OTEL_*` environment variables work via `extraEnv`. Without an endpoint, nothing is exported.
+---
+
+## Compared to other tools
+
+| | This dashboard | [jupyterhub/grafana-dashboards](https://github.com/jupyterhub/grafana-dashboards) | JupyterHub admin page | Kubernetes dashboards (Headlamp, Lens, k9s) |
+|---|---|---|---|---|
+| Needs | one `helm install` | Prometheus and Grafana | nothing | the tool, cluster credentials |
+| Per-user servers with usage, idle time and cull countdown | yes | aggregated | start / stop, no usage | pods, no hub context |
+| Z2JH concepts (node pools, placeholders, image puller, profiles) | yes | partly | no | no |
+| "What needs attention" with reasons | yes | via your own alerts | no | no |
+| Long-term history | 6 hours in memory, or Prometheus via `/metrics` | yes | no | no |
+| Who can open it | JupyterHub login | Grafana users | hub admins | cluster users |
+
+They work well together: Grafana for history and capacity planning, the dashboard for what is happening now and why, and the admin page for acting on users. The dashboard's `/metrics` adds the Z2JH-specific signals to the same Prometheus that feeds Grafana.
+
+## Scale
+
+What one poll costs the dashboard process, measured with `scripts/benchmark.py` (Apple M-series, Python 3.13). The Kubernetes and hub API calls come on top; pods in other namespaces are listed only for the nodes the hub uses.
+
+| Hub users | Running servers | Nodes | Other teams' pods | Snapshot | `/metrics` | Browser download (gzip) | Peak memory |
+|---|---|---|---|---|---|---|---|
+| 200 | 60 | 3 | 500 | 4 ms | 1 ms | 4 KiB | 1 MiB |
+| 1,000 | 300 | 11 | 2,000 | 16 ms | <1 ms | 12 KiB | 3 MiB |
+| 5,000 | 1,000 | 34 | 5,000 | 57 ms | 1 ms | 44 KiB | 12 MiB |
+| 20,000 | 3,000 | 101 | 10,000 | 162 ms | 3 ms | 154 KiB | 42 MiB |
+
+The default 384 MiB memory limit leaves plenty of room up to that size, including 6 hours of history. One replica serves any number of viewers; each open tab fetches the compressed snapshot once per poll interval.
 
 ---
 
@@ -216,6 +300,10 @@ Chart values (`helm show values oci://ghcr.io/syed-usman/charts/jupyterhub-dashb
 | `otel.endpoint` | `""` | OTLP/HTTP endpoint for metrics and traces. |
 | `rbac.clusterWide` | `true` | List nodes and node metrics. Without it, node panels stay empty. |
 | `rbac.allNamespacePods` | `true` | List pods in all namespaces, for each node's requested resources. |
+| `nodes.selector` | `""` | Label selector for the nodes to show, for shared clusters with unlabelled pools. |
+| `metrics.serviceMonitor.enabled` | `false` | Create a prometheus-operator ServiceMonitor. |
+| `metrics.prometheusRule.enabled` | `false` | Create a PrometheusRule with the alerts below. |
+| `metrics.allowFrom` | `[]` | NetworkPolicy peers allowed to scrape `/metrics`. |
 | `networkPolicy.enabled` | `true` | Only the Z2JH proxy pods may reach the dashboard. |
 
 This is the short list. Every value, the environment variables behind them and the exact RBAC rules are in the [chart README](charts/jupyterhub-dashboard/README.md).

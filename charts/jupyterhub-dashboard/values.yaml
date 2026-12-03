@@ -51,6 +51,39 @@ historyHours: 6
 eventWindowMinutes: 120
 logLevel: INFO
 
+# Prometheus metrics: the dashboard's derived signals (servers near cull, placeholder
+# headroom, GPUs, orphaned pods and volumes, ...) at /metrics on the pod, with no user
+# names in them. Not reachable through the hub's proxy; scrape the Service directly.
+metrics:
+  enabled: true
+  # A prometheus-operator ServiceMonitor (kube-prometheus-stack and friends).
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    # Labels your Prometheus selects ServiceMonitors by, e.g. {release: kube-prometheus-stack}.
+    labels: {}
+  # A PrometheusRule with ready-made alerts (see the chart README for the list).
+  prometheusRule:
+    enabled: false
+    labels: {}
+    # Added to every alert, e.g. {team: research-computing}.
+    alertLabels: {}
+    # More rules, in PrometheusRule format.
+    extraRules: []
+  # prometheus.io/scrape annotations on the pod, for annotation-based scrapers.
+  scrapeAnnotations: false
+  # Pods allowed through the NetworkPolicy to scrape /metrics. For kube-prometheus-stack
+  # in the "monitoring" namespace:
+  #   - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+  allowFrom: []
+
+# Which nodes to show. Empty: nodes labelled hub.jupyter.org/node-purpose, plus any node
+# running a pod from the hub's namespace. On a shared cluster with unlabelled pools, set a
+# label selector, e.g. "cloud.google.com/gke-nodepool in (jupyter-core,jupyter-user)".
+nodes:
+  selector: ""
+
 # Export the dashboard's derived signals as OpenTelemetry metrics (and trace its
 # API) to an OTLP/HTTP endpoint, e.g. Grafana Alloy or an OpenTelemetry Collector.
 otel:

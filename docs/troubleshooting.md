@@ -81,6 +81,25 @@ The dashboard reads `/hub/metrics` with its token. Check that the role has `read
 
 Install [metrics-server](https://github.com/kubernetes-sigs/metrics-server). Most managed clusters (GKE, EKS, AKS) already have it. On kind or other local clusters it usually needs `--kubelet-insecure-tls`. Everything else on the page works without it.
 
+## Prometheus doesn't scrape the dashboard
+
+- **ServiceMonitor ignored:** prometheus-operator only picks up ServiceMonitors whose labels match its `serviceMonitorSelector`. With kube-prometheus-stack that is usually `release: <its release name>`; set it in `metrics.serviceMonitor.labels` (and `metrics.prometheusRule.labels` for the rules).
+- **Target down or timing out:** the dashboard's NetworkPolicy lets in only the hub's proxy by default. Add your Prometheus pods to `metrics.allowFrom`, for example `[{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]`.
+- **404 on `/metrics`:** check `metrics.enabled`, and scrape the root path `/metrics`, not `/services/dashboard/metrics`.
+
+## The nodes panel shows other teams' nodes, or misses some
+
+By default the dashboard shows nodes labelled `hub.jupyter.org/node-purpose` plus every node running a pod from the hub's namespace (the image puller runs on all user nodes, so empty ones count too). On a shared cluster where those signals don't fit, choose the nodes with a label selector:
+
+```yaml
+nodes:
+  selector: "cloud.google.com/gke-nodepool in (jupyter-core,jupyter-user)"
+```
+
+## GPUs don't show up
+
+The dashboard counts `nvidia.com/gpu`, NVIDIA MIG resources (`nvidia.com/mig-*`), `amd.com/gpu` and Intel's `gpu.intel.com/i915` and `gpu.intel.com/xe`. The node must advertise them in its allocatable resources (the vendor's device plugin does that), and the user server must request or limit them, as KubeSpawner's `extra_resource_limits` does.
+
 ## Node panels are empty
 
 The dashboard needs `rbac.clusterWide: true` (the default) to read nodes and node metrics. If your cluster policy forbids ClusterRoles, node panels stay empty and everything namespaced still works.

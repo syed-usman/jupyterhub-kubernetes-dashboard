@@ -7,7 +7,8 @@ the snapshot assembly in :mod:`snapshot` is pure and can be tested with fixtures
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -19,6 +20,9 @@ log = logging.getLogger(__name__)
 # Pods that no longer hold resources on their node.
 ACTIVE_PODS = "status.phase!=Succeeded,status.phase!=Failed"
 PAGE_SIZE = 500
+NODE_PURPOSE = "hub.jupyter.org/node-purpose"
+# Parallel per-node pod lists.
+NODE_WORKERS = 8
 
 
 def load_kube_config() -> None:
@@ -53,7 +57,9 @@ def _err(e: Exception) -> str:
 
 
 def _requests_only(c: dict) -> dict:
-    out = {"resources": {"requests": (c.get("resources") or {}).get("requests") or {}}}
+    # Limits too: extended resources such as GPUs may set only a limit.
+    res = c.get("resources") or {}
+    out = {"resources": {"requests": res.get("requests") or {}, "limits": res.get("limits") or {}}}
     if c.get("restartPolicy"):
         out["restartPolicy"] = c["restartPolicy"]
     return out
@@ -87,12 +93,39 @@ def slim_pod(pod: dict) -> dict:
     }
 
 
+def relevant_nodes(nodes: list[dict], hub_pods: Iterable[dict]) -> set[str]:
+    """Nodes that matter to this hub.
+
+    Those labelled with Z2JH's node-purpose label, plus any node running a pod from the
+    hub's namespace. The continuous image puller runs on every node that can take user
+    servers, so empty user nodes are included too. Falls back to every node.
+    """
+    names = {(n.get("metadata") or {}).get("name") for n in nodes}
+    keep = {
+        (n.get("metadata") or {}).get("name")
+        for n in nodes
+        if NODE_PURPOSE in ((n.get("metadata") or {}).get("labels") or {})
+    }
+    keep |= {(p.get("spec") or {}).get("nodeName") for p in hub_pods}
+    keep &= names
+    keep.discard(None)
+    return keep or {n for n in names if n}
+
+
 class ClusterReader:
     """Holds one API client for the life of the process (connection reuse)."""
 
-    def __init__(self, namespace: str, *, all_namespace_pods: bool = True, timeout: float = 30):
+    def __init__(
+        self,
+        namespace: str,
+        *,
+        all_namespace_pods: bool = True,
+        timeout: float = 30,
+        node_selector: str = "",
+    ):
         self.namespace = namespace
         self.all_namespace_pods = all_namespace_pods
+        self.node_selector = node_selector
         self.timeout = (5, timeout)  # (connect, read) seconds
         self.api = client.ApiClient()
         self.core = client.CoreV1Api(self.api)
@@ -114,10 +147,25 @@ class ClusterReader:
             if not token:
                 return items
 
+    def _node_pods(self, nodes: list[str] | None) -> list[dict]:
+        """Active pods in every namespace: one list if all nodes matter, else per node."""
+        if nodes is None:
+            return self._list(self.core.list_pod_for_all_namespaces, field_selector=ACTIVE_PODS)
+
+        def one(node: str) -> list[dict]:
+            return self._list(
+                self.core.list_pod_for_all_namespaces,
+                field_selector=f"spec.nodeName={node},{ACTIVE_PODS}",
+            )
+
+        with ThreadPoolExecutor(max_workers=min(NODE_WORKERS, max(len(nodes), 1))) as pool:
+            return [p for pods in pool.map(one, nodes) for p in pods]
+
     def fetch(self) -> ClusterRaw:
         """Blocking; run it in a thread."""
         ns = self.namespace
         raw = ClusterRaw()
+        every_node = True
 
         def grab(source: str, fn: Callable[[], Any]) -> Any:
             try:
@@ -129,14 +177,20 @@ class ClusterReader:
 
         if (r := grab("pods", lambda: self._list(self.core.list_namespaced_pod, ns))) is not None:
             raw.pods = r
-        if (r := grab("nodes", lambda: self._list(self.core.list_node))) is not None:
-            raw.nodes = r
+        kw = {"label_selector": self.node_selector} if self.node_selector else {}
+        if (r := grab("nodes", lambda: self._list(self.core.list_node, **kw))) is not None:
+            if self.node_selector:
+                raw.nodes = r
+            else:
+                keep = relevant_nodes(r, raw.pods)
+                raw.nodes = [n for n in r if (n.get("metadata") or {}).get("name") in keep]
+            every_node = len(raw.nodes) == len(r) and not self.node_selector
         node_pods = None
-        if self.all_namespace_pods:
+        if self.all_namespace_pods and raw.nodes:
             node_pods = grab(
                 "pods (all namespaces)",
-                lambda: self._list(
-                    self.core.list_pod_for_all_namespaces, field_selector=ACTIVE_PODS
+                lambda: self._node_pods(
+                    None if every_node else [n["metadata"]["name"] for n in raw.nodes]
                 ),
             )
         raw.node_pods = [slim_pod(p) for p in (node_pods if node_pods is not None else raw.pods)]

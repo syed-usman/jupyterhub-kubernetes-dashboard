@@ -18,6 +18,7 @@ class SourceStatus(BaseModel):
 class Resources(BaseModel):
     cpu: float | None = None  # cores
     memory: float | None = None  # bytes
+    gpu: float | None = None  # devices (nvidia.com/gpu, MIG slices, amd.com/gpu, ...)
 
 
 class PodInfo(BaseModel):
@@ -166,3 +167,5 @@ class HistoryPoint(BaseModel):
     mem_used: float | None = None
     mem_requested: float = 0
     mem_allocatable: float = 0
+    gpu_requested: float = 0
+    gpu_allocatable: float = 0

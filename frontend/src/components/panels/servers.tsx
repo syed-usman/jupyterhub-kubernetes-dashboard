@@ -5,7 +5,7 @@ import { cullFraction } from "../../insights";
 import type { ServerInfo, Snapshot } from "../../types";
 import { Panel, StatusDot } from "../charts";
 
-type SortKey = "user" | "state" | "idle" | "cpu" | "mem" | "age" | "node";
+type SortKey = "user" | "state" | "idle" | "cpu" | "mem" | "gpu" | "age" | "node";
 
 function memLimitOf(x: ServerInfo): number | null {
   return x.pod?.limits.memory ?? x.pod?.requests.memory ?? null;
@@ -17,6 +17,7 @@ export function Servers({ s }: { s: Snapshot }) {
   const [state, setState] = useState<"all" | "running" | "spawning" | "problems">("all");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "idle", dir: -1 });
   const cull = s.deployment.cull_timeout;
+  const hasGpu = s.servers.some((x) => (x.pod?.requests.gpu ?? 0) > 0);
 
   const rows = useMemo(() => {
     const idle = (x: ServerInfo) => secondsSince(x.last_activity, now) ?? -1;
@@ -26,6 +27,7 @@ export function Servers({ s }: { s: Snapshot }) {
       idle,
       cpu: (x) => x.pod?.usage?.cpu ?? -1,
       mem: (x) => (x.pod?.usage?.memory ?? -1) / (memLimitOf(x) || 1),
+      gpu: (x) => x.pod?.requests.gpu ?? 0,
       age: (x) => secondsSince(x.started, now) ?? -1,
       node: (x) => x.pod?.node ?? "",
     };
@@ -80,6 +82,7 @@ export function Servers({ s }: { s: Snapshot }) {
               {th("idle", "Idle")}
               {th("cpu", "CPU", true)}
               {th("mem", "Memory", true)}
+              {hasGpu && th("gpu", "GPU", true)}
               <th>Profile</th>
               {th("node", "Node")}
               {th("age", "Started", true)}
@@ -124,6 +127,9 @@ export function Servers({ s }: { s: Snapshot }) {
                     {bytes(x.pod?.usage?.memory, 1)}
                     <span className="muted"> / {bytes(memLimit, 0)}</span>
                   </td>
+                  {hasGpu && (
+                    <td className="num mono">{x.pod?.requests.gpu ? x.pod.requests.gpu : <span className="muted">–</span>}</td>
+                  )}
                   <td>{x.profile ?? <span className="muted">{shortImage(x.pod?.image).split(":")[0].split("/").pop()}</span>}</td>
                   <td className="mono small">{x.pod?.node ?? "–"}</td>
                   <td className="num">{ago(x.started, now)}</td>
@@ -132,7 +138,7 @@ export function Servers({ s }: { s: Snapshot }) {
             })}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={8} className="empty">
+                <td colSpan={hasGpu ? 9 : 8} className="empty">
                   No servers match.
                 </td>
               </tr>

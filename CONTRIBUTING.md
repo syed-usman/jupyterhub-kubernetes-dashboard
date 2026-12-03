@@ -32,6 +32,7 @@ charts/jupyterhub-dashboard/   Helm chart
 dev/                     local Z2JH on kind, for end-to-end testing
 docs/                    architecture notes and README images
 scripts/screenshot.py    regenerates the README images from demo mode
+scripts/benchmark.py     measures per-poll cost at different scales
 ```
 
 See [docs/architecture.md](docs/architecture.md) for how the pieces fit together.
@@ -101,7 +102,10 @@ On Colima or Docker Desktop with several kind nodes, kube-proxy can fail with `t
 cd backend && .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/pytest
 cd frontend && npm test && npm run typecheck
 helm lint charts/jupyterhub-dashboard
+dev/check-alerts.sh          # renders the PrometheusRule and runs promtool's checks and unit tests
 ```
+
+`python scripts/benchmark.py` (with the backend's virtualenv) measures how a poll scales with users, nodes and pods; run it when you touch `snapshot.py` or `k8s.py`.
 
 CI runs the same checks.
 

@@ -7,10 +7,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, otel
+from . import __version__, otel, prom
 from .auth import HubAuth
 from .collector import Collector
 from .config import Settings, get_settings
@@ -50,6 +51,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+    # The snapshot compresses ~20x; it is fetched every poll interval by every open tab.
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.state.collector = collector
     app.state.settings = settings
     otel.setup_tracing(app, settings.namespace)
@@ -88,6 +91,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not settings.demo and collector.is_stale():
             return JSONResponse({"ok": False, "reason": "data is stale"}, status_code=503)
         return JSONResponse({"ok": True})
+
+    if settings.metrics_enabled:
+        from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+
+        registry = prom.registry(lambda: collector.snapshot)
+
+        # At the root, outside the service prefix: the hub's proxy never routes here, so
+        # only in-cluster scrapers (allowed by the NetworkPolicy) can reach it.
+        @app.get("/metrics", include_in_schema=False)
+        async def metrics() -> Response:
+            return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
     @app.get(f"{base}oauth_callback", include_in_schema=False)
     async def oauth_callback(request: Request) -> Response:

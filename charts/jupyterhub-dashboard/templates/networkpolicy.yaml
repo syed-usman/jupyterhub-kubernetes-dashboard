@@ -20,6 +20,13 @@ spec:
               component: proxy
       ports:
         - port: http
+    {{- if and .Values.metrics.enabled .Values.metrics.allowFrom }}
+    # Prometheus scraping /metrics.
+    - from:
+        {{- toYaml .Values.metrics.allowFrom | nindent 8 }}
+      ports:
+        - port: http
+    {{- end }}
     {{- with .Values.networkPolicy.extraIngress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

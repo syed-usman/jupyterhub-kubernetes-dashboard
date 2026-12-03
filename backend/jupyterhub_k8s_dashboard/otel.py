@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Callable, Iterable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from .snapshot import user_nodes
@@ -55,12 +55,28 @@ GAUGES: dict[str, tuple[str, str]] = {
         "{pod}",
         "Ready user-placeholder pods (spare room for new users)",
     ),
+    "jupyterhub.placeholders.desired": ("{pod}", "Desired user-placeholder pods"),
     "jupyterhub.spawn.duration.p95": ("s", "p95 spawn time since hub start"),
+    "jupyterhub.user_nodes.gpu.requested": ("{gpu}", "GPUs requested on user nodes"),
+    "jupyterhub.user_nodes.gpu.allocatable": ("{gpu}", "GPUs allocatable on user nodes"),
+    "jupyterhub.servers.gpu_idle": (
+        "{server}",
+        "Running servers holding GPUs and idle for at least 30 minutes",
+    ),
+    "jupyterhub.source.up": ("1", "1 if the data source answered on the last poll"),
+    "jupyterhub.snapshot.age": ("s", "Seconds since the last successful poll"),
 }
 
+# A server holding a GPU and idle this long is reported as wasting it.
+GPU_IDLE = timedelta(minutes=30)
 
-def gauges(s: Snapshot) -> dict[str, list[tuple[float, dict]]]:
-    """name -> [(value, attributes)]. Pure, so it is testable. Missing data -> no points."""
+
+def gauges(s: Snapshot, now: datetime | None = None) -> dict[str, list[tuple[float, dict]]]:
+    """name -> [(value, attributes)]. Pure, so it is testable. Missing data -> no points.
+
+    ``now`` is the export time (for the snapshot age); it defaults to the snapshot's own.
+    """
+    exported = now or s.generated_at
     now = s.generated_at
     servers_by_state: dict[str, int] = {"running": 0, "spawning": 0, "stopping": 0, "orphaned": 0}
     for x in s.servers:
@@ -87,6 +103,16 @@ def gauges(s: Snapshot) -> dict[str, list[tuple[float, dict]]]:
             for n in s.image_pull.nodes
         )
     spawn = s.hub_metrics.spawn if s.hub_metrics else None
+    gpu_nodes = [n for n in nodes if n.allocatable.gpu]
+    gpu_idle = sum(
+        1
+        for x in s.servers
+        if x.state == "running"
+        and x.pod
+        and (x.pod.requests.gpu or 0) > 0
+        and x.last_activity
+        and now - x.last_activity >= GPU_IDLE
+    )
     return {
         "jupyterhub.servers": [(v, {"state": k}) for k, v in servers_by_state.items()],
         "jupyterhub.servers.near_cull": near_cull,
@@ -105,12 +131,22 @@ def gauges(s: Snapshot) -> dict[str, list[tuple[float, dict]]]:
             for n in nodes
             if n.allocatable.memory
         ],
-        "jupyterhub.placeholders.ready": (
-            [(placeholder.ready, {"desired": placeholder.desired})] if placeholder else []
-        ),
+        "jupyterhub.placeholders.ready": [(placeholder.ready, {})] if placeholder else [],
+        "jupyterhub.placeholders.desired": [(placeholder.desired, {})] if placeholder else [],
         "jupyterhub.spawn.duration.p95": (
             [(spawn.p95, {})] if spawn and spawn.p95 is not None else []
         ),
+        "jupyterhub.user_nodes.gpu.requested": [
+            (n.requested.gpu or 0, {"node": n.name}) for n in gpu_nodes
+        ],
+        "jupyterhub.user_nodes.gpu.allocatable": [
+            (n.allocatable.gpu or 0, {"node": n.name}) for n in gpu_nodes
+        ],
+        "jupyterhub.servers.gpu_idle": [(gpu_idle, {})] if gpu_nodes else [],
+        "jupyterhub.source.up": [
+            (1 if st.ok else 0, {"source": name}) for name, st in s.sources.items()
+        ],
+        "jupyterhub.snapshot.age": [(max((exported - now).total_seconds(), 0.0), {})],
     }
 
 
@@ -167,7 +203,7 @@ def setup_metrics(collector: Collector) -> None:
     def callback(name: str) -> Callable[[CallbackOptions], Iterable[Observation]]:
         def observe(_: CallbackOptions) -> Iterable[Observation]:
             snap = collector.snapshot
-            points = gauges(snap).get(name, []) if snap else []
+            points = gauges(snap, datetime.now(UTC)).get(name, []) if snap else []
             return [Observation(v, attrs) for v, attrs in points]
 
         return observe

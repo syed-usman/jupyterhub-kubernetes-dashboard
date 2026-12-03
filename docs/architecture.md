@@ -32,6 +32,7 @@ flowchart LR
 | `app.py` | `create_app()`: the FastAPI app, routes, static files, `/healthz`. |
 | `collector.py` | The poll loop. Every `POLL_INTERVAL` seconds it fetches all sources in parallel, builds a snapshot, appends a history point, and records per-source status. |
 | `k8s.py` | `ClusterReader`: one long-lived API client making paged, time-limited list calls (synchronous, run in a worker thread). Pods from other namespaces are reduced to node, phase and requests (`slim_pod`). Failures are recorded per resource, not raised. |
+| `prom.py` | Serves `otel.gauges()` in Prometheus format at `/metrics`, with a `jupyterhub_dashboard_` prefix. |
 | `hub.py` | `HubClient`: paginated `/users` (optionally `state=active`), single-user lookups, `/metrics`, and the hub version. `parse_hub_metrics()` turns Prometheus text into spawn statistics. |
 | `snapshot.py` | Pure functions that turn raw objects into the data model. Almost all domain logic lives here: Kubernetes quantity parsing, Z2JH component detection, node pools and requests, image-puller coverage, orphaned volumes, server state and idle time. |
 | `models.py` | Pydantic models for the snapshot and history. Mirrored by `frontend/src/types.ts`. |
@@ -42,10 +43,10 @@ flowchart LR
 ### One poll
 
 1. `Collector._collect` runs three things concurrently, the whole poll bounded by a timeout:
-   - `ClusterReader.fetch`: pods, PVCs, events, Deployments, DaemonSets and StatefulSets in the hub namespace; nodes and active pods cluster-wide (if allowed); pod and node metrics from `metrics.k8s.io`; the server version.
+   - `ClusterReader.fetch`: pods, PVCs, events, Deployments, DaemonSets and StatefulSets in the hub namespace; the nodes that matter to the hub (labelled with the node purpose, running a pod from the hub's namespace, or matching `NODE_SELECTOR`) and the active pods on them in every namespace (if allowed; one cluster-wide list when every node matters, otherwise one list per node); pod and node metrics from `metrics.k8s.io`; the server version.
    - Hub users: those with active servers on every poll, and every user every `FULL_USER_LIST_EVERY` polls (for totals and orphaned volumes).
    - The hub's `/metrics`, parsed for the spawn-duration histogram and failures.
-2. `snapshot.build_snapshot` joins them. User pods are matched to hub servers by the `hub.jupyter.org/username` and `servername` annotations; pods with no matching hub server are listed as `orphaned`. Volumes are matched by annotation and flagged as orphaned when the hub no longer has that user. Node requests follow the scheduler's formula (containers, init containers, sidecars and pod overhead). Chart components are recognised by their `component` label, node pools by `hub.jupyter.org/node-purpose`, and the images each user node should have come from the init containers of the `continuous-image-puller` DaemonSet.
+2. `snapshot.build_snapshot` joins them. User pods are matched to hub servers by the `hub.jupyter.org/username` and `servername` annotations; pods with no matching hub server are listed as `orphaned`. Volumes are matched by annotation and flagged as orphaned when the hub no longer has that user. Node requests follow the scheduler's formula (containers, init containers, sidecars and pod overhead), for CPU, memory and GPUs. Chart components are recognised by their `component` label, node pools by `hub.jupyter.org/node-purpose`, and the images each user node should have come from the init containers of the `continuous-image-puller` DaemonSet.
 3. The snapshot replaces the previous one, and a small `HistoryPoint` (server counts, requested and used CPU and memory) is appended to a bounded deque of `HISTORY_HOURS × 3600 / POLL_INTERVAL` entries.
 4. If OpenTelemetry is on, observable gauges read from the latest snapshot when the exporter collects.
 

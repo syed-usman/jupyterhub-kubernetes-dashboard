@@ -53,6 +53,17 @@ jobs:
             --set rbac.allNamespacePods=false --set image.digest=sha256:0 > /dev/null
           helm template test charts/jupyterhub-dashboard --namespace jhub \
             --set rbac.create=false --set networkPolicy.enabled=false > /dev/null
+          helm template test charts/jupyterhub-dashboard --namespace jhub \
+            --set metrics.serviceMonitor.enabled=true --set metrics.prometheusRule.enabled=true \
+            --set metrics.scrapeAnnotations=true --set nodes.selector=pool=jupyter > /dev/null
+      - name: The values schema rejects typos
+        run: |
+          if helm template test charts/jupyterhub-dashboard --set adminonly=true >/dev/null 2>&1; then
+            echo "::error::values.schema.json accepted an unknown key"; exit 1
+          fi
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - name: Check and unit-test the alert rules with promtool
+        run: dev/check-alerts.sh
 
   image:
     runs-on: ubuntu-latest

@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "jupyterhub-dashboard values",
+  "description": "Unknown keys are rejected so a typo fails the install instead of being ignored.",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "stringMap": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "freeObject": { "type": "object" },
+    "objectList": { "type": "array", "items": { "type": "object" } }
+  },
+  "properties": {
+    "global": { "$ref": "#/definitions/freeObject" },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string" },
+        "digest": {
+          "type": "string",
+          "pattern": "^(sha256:[0-9a-f]+)?$",
+          "description": "sha256:..., or empty"
+        },
+        "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "imagePullSecrets": { "$ref": "#/definitions/objectList" },
+    "hub": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "serviceName": { "type": "string", "pattern": "^[a-zA-Z0-9_.-]+$" },
+        "baseUrl": { "type": "string", "pattern": "^/" },
+        "apiUrl": { "type": "string", "pattern": "^https?://" },
+        "tokenSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "key": { "type": "string" }
+          }
+        }
+      }
+    },
+    "auth": { "enum": ["jupyterhub", "none"] },
+    "adminOnly": { "type": "boolean" },
+    "allowedUsers": { "type": "array", "items": { "type": "string" } },
+    "allowedGroups": { "type": "array", "items": { "type": "string" } },
+    "cookieSecret": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": { "type": "string" },
+        "key": { "type": "string", "minLength": 1 }
+      }
+    },
+    "cullTimeout": { "type": "integer", "minimum": 0 },
+    "pollInterval": { "type": "number", "minimum": 1 },
+    "historyHours": { "type": "number", "exclusiveMinimum": 0 },
+    "eventWindowMinutes": { "type": "integer", "minimum": 1 },
+    "logLevel": { "enum": ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "serviceMonitor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "interval": { "type": "string", "pattern": "^[0-9]+(ms|s|m|h)$" },
+            "scrapeTimeout": { "type": "string", "pattern": "^[0-9]+(ms|s|m|h)$" },
+            "labels": { "$ref": "#/definitions/stringMap" }
+          }
+        },
+        "prometheusRule": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "labels": { "$ref": "#/definitions/stringMap" },
+            "alertLabels": { "$ref": "#/definitions/stringMap" },
+            "extraRules": { "$ref": "#/definitions/objectList" }
+          }
+        },
+        "scrapeAnnotations": { "type": "boolean" },
+        "allowFrom": { "$ref": "#/definitions/objectList" }
+      }
+    },
+    "nodes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "selector": { "type": "string", "description": "Kubernetes label selector" }
+      }
+    },
+    "otel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "endpoint": { "type": "string" },
+        "serviceName": { "type": "string" }
+      }
+    },
+    "extraEnv": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": { "name": { "type": "string" } }
+      }
+    },
+    "fullnameOverride": { "type": "string" },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "annotations": { "$ref": "#/definitions/stringMap" }
+      }
+    },
+    "rbac": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": { "type": "boolean" },
+        "clusterWide": { "type": "boolean" },
+        "allNamespacePods": { "type": "boolean" }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "extraIngress": { "$ref": "#/definitions/objectList" }
+      }
+    },
+    "resources": { "$ref": "#/definitions/freeObject" },
+    "podSecurityContext": { "$ref": "#/definitions/freeObject" },
+    "securityContext": { "$ref": "#/definitions/freeObject" },
+    "nodeSelector": { "$ref": "#/definitions/stringMap" },
+    "tolerations": { "$ref": "#/definitions/objectList" },
+    "affinity": { "$ref": "#/definitions/freeObject" },
+    "podAnnotations": { "$ref": "#/definitions/stringMap" },
+    "podLabels": { "$ref": "#/definitions/stringMap" }
+  }
+}

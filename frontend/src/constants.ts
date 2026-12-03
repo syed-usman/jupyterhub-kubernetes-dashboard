@@ -30,6 +30,9 @@ export const SPARKLINE_POINTS = 60;
 /** How many broken servers to list individually in "Needs attention". */
 export const MAX_LISTED_BROKEN = 4;
 
+/** A server holding a GPU and idle this long is reported as wasting it (seconds). */
+export const GPU_IDLE_S = 30 * 60;
+
 export const SOURCE_LABELS: Record<string, string> = {
   kubernetes: "Kubernetes",
   hub_api: "Hub API",

@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
+### Added
+
+- **Prometheus metrics** at `/metrics`: every derived signal (servers near cull, placeholder headroom, orphaned pods and volumes, missing images, GPUs, spawn p95), plus per-source health and data age, with a `jupyterhub_dashboard_` prefix and no user names. `metrics.serviceMonitor` and `metrics.allowFrom` for prometheus-operator setups, `metrics.scrapeAnnotations` for the rest.
+- **Alerts:** `metrics.prometheusRule` installs nine ready-made alerts (unready components, no headroom, orphaned user pods, GPUs exhausted, idle GPU servers, images not pre-pulled, slow spawns, data source down, stale data), checked and unit-tested with `promtool` in CI.
+- **GPUs:** requests and capacity per node and per server for `nvidia.com/gpu`, MIG slices, AMD and Intel GPUs; a GPU tile, GPU bars on nodes and a GPU column for servers; warnings when every GPU is taken and for idle servers holding GPUs. The live demo has a GPU pool.
+- `nodes.selector` to choose which nodes to show on shared clusters.
+- `values.schema.json`: unknown keys and wrong types fail the install instead of being ignored.
+- Artifact Hub metadata, a "Compared to other tools" section, measured scale numbers (`scripts/benchmark.py`) and instructions for verifying release signatures.
+
+### Changed
+
+- Only nodes that matter to the hub are shown: those labelled `hub.jupyter.org/node-purpose` or running a pod from the hub's namespace. Pods in other namespaces are listed only for those nodes, which is much lighter on large shared clusters.
+- API responses are gzip-compressed: the snapshot is about 20 times smaller on the wire.
+- Snapshot building is about 9 times faster (resource quantities are parsed once).
+- The `placeholders.ready` OpenTelemetry gauge no longer carries a `desired` attribute; `placeholders.desired` is its own gauge.
+
+### Fixed
+
+- Images that the pre-puller does not list (for example a custom image someone started) are no longer reported as "not pulled".
+
 ## [0.1.0] - 2026-12-03
 
 First public release.
@@ -34,5 +56,6 @@ First public release.
 
 - README, chart README with every value and RBAC rule explained, architecture overview, troubleshooting guide, CONTRIBUTING, SECURITY, CODE_OF_CONDUCT, issue and pull request templates.
 
-[Unreleased]: https://github.com/syed-usman/jupyterhub-kubernetes-dashboard/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/syed-usman/jupyterhub-kubernetes-dashboard/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/syed-usman/jupyterhub-kubernetes-dashboard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/syed-usman/jupyterhub-kubernetes-dashboard/releases/tag/v0.1.0

@@ -1,0 +1,76 @@
+# promtool unit tests for the chart's PrometheusRule. Run with dev/check-alerts.sh.
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: unready component fires after 10 minutes, not before
+    interval: 1m
+    input_series:
+      - series: 'jupyterhub_dashboard_components_unready{namespace="jhub",component="proxy"}'
+        values: "1x20"
+      - series: 'jupyterhub_dashboard_components_unready{namespace="other",component="proxy"}'
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: JupyterHubComponentUnready
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: JupyterHubComponentUnready
+        exp_alerts:
+          - exp_labels: {severity: warning, team: rc, namespace: jhub, component: proxy}
+            exp_annotations:
+              summary: "JupyterHub proxy has 1 unready pod(s)"
+              description: "A Zero to JupyterHub component in jhub has had fewer ready pods than desired for 10 minutes."
+
+  - name: GPUs exhausted only when every GPU is requested
+    interval: 1m
+    input_series:
+      - series: 'jupyterhub_dashboard_user_nodes_gpu_allocatable{namespace="jhub",node="g1"}'
+        values: "2x30"
+      - series: 'jupyterhub_dashboard_user_nodes_gpu_allocatable{namespace="jhub",node="g2"}'
+        values: "2x30"
+      - series: 'jupyterhub_dashboard_user_nodes_gpu_requested{namespace="jhub",node="g1"}'
+        values: "2x30"
+      - series: 'jupyterhub_dashboard_user_nodes_gpu_requested{namespace="jhub",node="g2"}'
+        values: "1x10 2x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: JupyterHubGPUsExhausted
+        exp_alerts: []
+      - eval_time: 28m
+        alertname: JupyterHubGPUsExhausted
+        exp_alerts:
+          - exp_labels: {severity: warning, team: rc, namespace: jhub}
+            exp_annotations:
+              summary: "Every GPU on the JupyterHub user nodes in jhub is requested"
+              description: "The next GPU server waits for a node. Idle servers holding GPUs are listed on the dashboard."
+
+  - name: no headroom needs placeholders to be wanted
+    interval: 1m
+    input_series:
+      - series: 'jupyterhub_dashboard_placeholders_desired{namespace="jhub"}'
+        values: "0x30"
+      - series: 'jupyterhub_dashboard_placeholders_ready{namespace="jhub"}'
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: JupyterHubNoHeadroom
+        exp_alerts: []
+
+  - name: metrics-server being absent is not an outage
+    interval: 1m
+    input_series:
+      - series: 'jupyterhub_dashboard_source_up{namespace="jhub",source="metrics_server"}'
+        values: "0x20"
+      - series: 'jupyterhub_dashboard_source_up{namespace="jhub",source="hub_api"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: JupyterHubDashboardSourceDown
+        exp_alerts:
+          - exp_labels: {severity: warning, team: rc, namespace: jhub, source: hub_api}
+            exp_annotations:
+              summary: "The JupyterHub dashboard cannot read hub_api in jhub"
+              description: "The dashboard's status lights show the error; other alerts based on this source may be silent."

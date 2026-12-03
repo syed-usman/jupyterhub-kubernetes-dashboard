@@ -5,6 +5,7 @@ export type Status = "ok" | "warning" | "critical" | "unknown";
 export interface Resources {
   cpu: number | null;
   memory: number | null;
+  gpu?: number | null; // devices: nvidia.com/gpu, MIG slices, amd.com/gpu, ...
 }
 
 export interface PodInfo {
@@ -145,6 +146,8 @@ export interface HistoryPoint {
   mem_used: number | null;
   mem_requested: number;
   mem_allocatable: number;
+  gpu_requested?: number;
+  gpu_allocatable?: number;
 }
 
 export interface Me {
