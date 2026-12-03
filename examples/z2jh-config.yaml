@@ -1,0 +1,17 @@
+# Merge this into your Zero to JupyterHub config.yaml, then
+#   helm upgrade <release> jupyterhub/jupyterhub -n <namespace> --values config.yaml
+#   helm install jupyterhub-dashboard oci://ghcr.io/syed-usman/charts/jupyterhub-dashboard -n <namespace>
+hub:
+  services:
+    dashboard:
+      url: http://jupyterhub-dashboard:8000
+      display: true
+      oauth_no_confirm: true
+  loadRoles:
+    dashboard:
+      services: [dashboard]
+      scopes: [list:users, read:users, read:servers, read:metrics]
+    # Optional: let a group open the dashboard (admins always can).
+    # dashboard-viewers:
+    #   groups: [instructors]
+    #   scopes: ["access:services!service=dashboard"]

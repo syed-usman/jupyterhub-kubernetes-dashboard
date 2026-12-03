@@ -1,0 +1,23 @@
+# A small but realistic Zero to JupyterHub layout: one node for the core pods
+# (hub, proxy, user-scheduler) and two nodes for user servers, labelled the way
+# the Z2JH docs recommend (hub.jupyter.org/node-purpose).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: jhdash
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080 # the proxy's NodePort -> http://localhost:8080
+        hostPort: 8080
+  - role: worker
+    labels:
+      hub.jupyter.org/node-purpose: core
+      node-pool: core
+  - role: worker
+    labels:
+      hub.jupyter.org/node-purpose: user
+      node-pool: user
+  - role: worker
+    labels:
+      hub.jupyter.org/node-purpose: user
+      node-pool: user

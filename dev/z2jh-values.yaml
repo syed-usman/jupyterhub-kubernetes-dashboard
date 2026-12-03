@@ -1,0 +1,76 @@
+# Zero to JupyterHub values for the local kind cluster in dev/kind-config.yaml.
+# Registers the dashboard as a JupyterHub service (see examples/z2jh-config.yaml
+# for the production version of this snippet).
+proxy:
+  service:
+    type: NodePort
+    nodePorts:
+      http: 30080
+
+hub:
+  config:
+    JupyterHub:
+      authenticator_class: dummy
+    DummyAuthenticator:
+      password: dev
+    Authenticator:
+      admin_users: [admin]
+      allow_all: true
+  services:
+    dashboard:
+      url: http://jupyterhub-dashboard:8000
+      display: true
+      oauth_no_confirm: true
+    # Dev only: lets dev/spawn-users.sh create users and start servers.
+    loadgen:
+      apiToken: dev-only-loadgen-token-do-not-use-in-production
+  loadRoles:
+    loadgen:
+      services: [loadgen]
+      scopes: [admin:users, admin:servers]
+    dashboard:
+      services: [dashboard]
+      scopes: [list:users, read:users, read:servers, read:metrics]
+
+scheduling:
+  userScheduler:
+    enabled: true
+  podPriority:
+    enabled: true
+  userPlaceholder:
+    enabled: true
+    replicas: 2
+  corePods:
+    nodeAffinity:
+      matchNodePurpose: require
+  userPods:
+    nodeAffinity:
+      matchNodePurpose: require
+
+prePuller:
+  continuous:
+    enabled: true
+
+singleuser:
+  cpu:
+    guarantee: 0.1
+    limit: 1
+  memory:
+    guarantee: 256M
+    limit: 1G
+  storage:
+    capacity: 1Gi
+  profileList:
+    - display_name: Standard
+      slug: standard
+      default: true
+    - display_name: Large
+      slug: large
+      kubespawner_override:
+        cpu_guarantee: 0.5
+        mem_guarantee: 512M
+        mem_limit: 2G
+
+cull:
+  enabled: true
+  timeout: 3600

@@ -1,0 +1,6 @@
+# Values for the dashboard chart on the local kind cluster (dev/up.sh dashboard).
+image:
+  repository: jupyterhub-k8s-dashboard
+  tag: dev
+  pullPolicy: Never
+pollInterval: 10

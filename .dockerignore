@@ -1,0 +1,11 @@
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+backend/jupyterhub_k8s_dashboard/static
+frontend/dist-demo
+.claude
+.git
+docs
+dev

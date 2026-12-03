@@ -1,0 +1,113 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "jhdash.fullname" . }}
+  labels:
+    {{- include "jhdash.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "jhdash.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "jhdash.selectorLabels" . | nindent 8 }}
+        # Lets the dashboard through Z2JH's hub NetworkPolicy.
+        hub.jupyter.org/network-access-hub: "true"
+      annotations:
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "jhdash.fullname" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: dashboard
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: JUPYTERHUB_API_URL
+              value: {{ .Values.hub.apiUrl | quote }}
+            - name: JUPYTERHUB_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.hub.tokenSecret.name }}
+                  key: {{ include "jhdash.tokenKey" . }}
+            - name: JUPYTERHUB_SERVICE_PREFIX
+              value: /services/{{ .Values.hub.serviceName }}/
+            - name: JUPYTERHUB_CLIENT_ID
+              value: service-{{ .Values.hub.serviceName }}
+            - name: DASHBOARD_AUTH
+              value: {{ .Values.auth | quote }}
+            - name: DASHBOARD_COOKIE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "jhdash.fullname" . }}
+                  key: cookie-secret
+            {{- with .Values.allowedUsers }}
+            - name: DASHBOARD_ALLOWED_USERS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.allowedGroups }}
+            - name: DASHBOARD_ALLOWED_GROUPS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: CULL_TIMEOUT
+              value: {{ .Values.cullTimeout | quote }}
+            - name: POLL_INTERVAL
+              value: {{ .Values.pollInterval | quote }}
+            - name: HISTORY_HOURS
+              value: {{ .Values.historyHours | quote }}
+            {{- if .Values.otel.endpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.otel.endpoint | quote }}
+            - name: OTEL_SERVICE_NAME
+              value: {{ .Values.otel.serviceName | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

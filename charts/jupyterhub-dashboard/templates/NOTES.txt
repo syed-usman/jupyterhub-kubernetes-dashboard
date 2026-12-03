@@ -1,0 +1,19 @@
+The JupyterHub dashboard is installed.
+
+Open it through your hub:
+
+    https://<your-hub>/services/{{ .Values.hub.serviceName }}/
+
+(or from the hub's Services menu). If you see "404" or a token error, check that your
+Z2JH config registers the service. Paste this into your Z2JH config.yaml and run helm upgrade:
+
+hub:
+  services:
+    {{ .Values.hub.serviceName }}:
+      url: http://{{ include "jhdash.fullname" . }}:{{ .Values.service.port }}
+      display: true
+      oauth_no_confirm: true
+  loadRoles:
+    {{ .Values.hub.serviceName }}:
+      services: [{{ .Values.hub.serviceName }}]
+      scopes: [list:users, read:users, read:servers, read:metrics]

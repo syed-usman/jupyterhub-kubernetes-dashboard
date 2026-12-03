@@ -1,0 +1,51 @@
+[project]
+name = "jupyterhub-k8s-dashboard"
+version = "0.1.0"
+description = "A read-only operations dashboard for JupyterHub on Kubernetes (Zero to JupyterHub)"
+license = "BSD-3-Clause"
+authors = [{ name = "Syed Usman Kaleem" }]
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "httpx>=0.27",
+  "kubernetes>=31.0",
+  "prometheus-client>=0.20",
+  "pydantic>=2.7",
+  "pydantic-settings>=2.3",
+  "itsdangerous>=2.2",
+]
+
+[project.optional-dependencies]
+otel = [
+  "opentelemetry-sdk>=1.27",
+  "opentelemetry-exporter-otlp-proto-http>=1.27",
+  "opentelemetry-instrumentation-fastapi>=0.48b0",
+]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.6", "respx>=0.21"]
+
+[project.scripts]
+jupyterhub-k8s-dashboard = "jupyterhub_k8s_dashboard.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["jupyterhub_k8s_dashboard"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff.lint.per-file-ignores]
+"jupyterhub_k8s_dashboard/demo.py" = ["E501"]
+"tests/*" = ["E501"]

@@ -1,0 +1,92 @@
+# Install into the same namespace as your Zero to JupyterHub release.
+# The defaults match a stock Z2JH install, so usually you only need:
+#
+#   helm install jupyterhub-dashboard oci://ghcr.io/syed-usman/charts/jupyterhub-dashboard -n <namespace>
+
+image:
+  repository: ghcr.io/syed-usman/jupyterhub-kubernetes-dashboard
+  tag: "" # defaults to the chart's appVersion
+  pullPolicy: IfNotPresent
+
+# How the dashboard finds and talks to JupyterHub.
+hub:
+  # The key you used under hub.services in your Z2JH config. The dashboard is
+  # served at /services/<serviceName>/ and logs users in as that service.
+  serviceName: dashboard
+  apiUrl: http://hub:8081/hub/api
+  # Z2JH generates the service's API token and stores it in its "hub" Secret
+  # under "hub.services.<serviceName>.apiToken". Point elsewhere if you manage
+  # the token yourself.
+  tokenSecret:
+    name: hub
+    key: "" # defaults to hub.services.<serviceName>.apiToken
+
+# "jupyterhub": log in through JupyterHub (only users with access to the service,
+# admins by default). "none": no login, for kubectl port-forward on a dev cluster.
+auth: jupyterhub
+# Optionally narrow access further than JupyterHub's own service permissions.
+allowedUsers: []
+allowedGroups: []
+
+# Should match cull.timeout in your Z2JH config (the Z2JH default is 3600).
+cullTimeout: 3600
+pollInterval: 15
+historyHours: 6
+
+# Export the dashboard's derived signals as OpenTelemetry metrics (and trace its
+# API) to an OTLP/HTTP endpoint, e.g. Grafana Alloy or an OpenTelemetry Collector.
+otel:
+  endpoint: "" # e.g. http://alloy.monitoring:4318
+  serviceName: jupyterhub-k8s-dashboard
+
+extraEnv: []
+
+# The Service keeps this fixed name so it matches the url in your Z2JH config.
+fullnameOverride: jupyterhub-dashboard
+
+service:
+  port: 8000
+
+rbac:
+  create: true
+  # Read nodes, cluster-wide pod requests and node metrics. Without it, node
+  # panels are empty but everything namespaced still works.
+  clusterWide: true
+
+networkPolicy:
+  # Only the Z2JH proxy may reach the dashboard.
+  enabled: true
+  extraIngress: []
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 96Mi
+  limits:
+    memory: 384Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  runAsGroup: 65534
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+nodeSelector: {}
+tolerations: []
+# Run next to the hub on core nodes when they are labelled.
+affinity:
+  nodeAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        preference:
+          matchExpressions:
+            - key: hub.jupyter.org/node-purpose
+              operator: In
+              values: [core]
+podAnnotations: {}

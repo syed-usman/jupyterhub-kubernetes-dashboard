@@ -1,0 +1,18 @@
+apiVersion: v2
+name: jupyterhub-dashboard
+description: A read-only operations dashboard for Zero to JupyterHub deployments
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/syed-usman/jupyterhub-kubernetes-dashboard
+sources:
+  - https://github.com/syed-usman/jupyterhub-kubernetes-dashboard
+keywords:
+  - jupyterhub
+  - zero-to-jupyterhub
+  - kubernetes
+  - dashboard
+  - monitoring
+maintainers:
+  - name: Syed Usman Kaleem
+    url: https://github.com/syed-usman
