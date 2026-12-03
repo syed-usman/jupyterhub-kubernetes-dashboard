@@ -4,7 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-work=$(mktemp -d)
+# Inside the repo, so Docker Desktop or Colima can mount it when promtool runs in a container.
+work=$(mktemp -d "$PWD/.check-alerts.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 helm template t charts/jupyterhub-dashboard -n jhub \
@@ -26,6 +27,11 @@ cp charts/jupyterhub-dashboard/ci/alerts_test.yaml "$work/"
 if command -v promtool >/dev/null; then
   promtool() { command promtool "$@"; }
 else
-  promtool() { docker run --rm -v "$work:/w" -w /w --entrypoint promtool prom/prometheus:v3.5.0 "$@"; }
+  # mktemp -d is private to its owner; run the container as that owner.
+  chmod 755 "$work"
+  promtool() {
+    docker run --rm --user "$(id -u):$(id -g)" -v "$work:/w" -w /w \
+      --entrypoint promtool prom/prometheus:v3.5.0 "$@"
+  }
 fi
 (cd "$work" && promtool check rules rules.yaml && promtool test rules alerts_test.yaml)
