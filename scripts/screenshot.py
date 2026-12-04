@@ -31,7 +31,8 @@ async def main(url: str, out: Path, only: list[str]) -> int:
     out.mkdir(parents=True, exist_ok=True)
     errors = 0
     async with async_playwright() as p:
-        browser = await p.chromium.launch()
+        # Full Chromium in headless mode: renders like real Chrome, no separate headless shell.
+        browser = await p.chromium.launch(channel="chromium")
         for name, theme, selector, full in SHOTS:
             if only and name not in only:
                 continue
