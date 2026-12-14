@@ -12,3 +12,4 @@ backend/jupyterhub_k8s_dashboard/static/
 .DS_Store
 .claude/
 frontend/public/demo/
+.check-alerts.*/
