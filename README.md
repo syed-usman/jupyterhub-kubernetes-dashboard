@@ -5,6 +5,7 @@
 [![CI](https://github.com/syed-usman/jupyterhub-kubernetes-dashboard/actions/workflows/ci.yml/badge.svg)](https://github.com/syed-usman/jupyterhub-kubernetes-dashboard/actions/workflows/ci.yml)
 [![Live demo](https://img.shields.io/badge/live%20demo-open-41c7e0)](https://syed-usman.github.io/jupyterhub-kubernetes-dashboard/)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-ffdd00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/syedusman)
 
 **[→ Open the live demo](https://syed-usman.github.io/jupyterhub-kubernetes-dashboard/)** (a simulated cluster, no install needed)
 
@@ -344,6 +345,12 @@ cd ../backend && uv venv && uv pip install -e '.[dev,otel]'
 ```
 
 The demo mode does not fake the final page. It generates the raw Kubernetes objects, hub users and Prometheus text a real deployment would produce and runs them through the same code as a live cluster.
+
+## Support
+
+If the dashboard saves your team time on a busy teaching morning, a coffee helps keep it going:
+
+<a href="https://buymeacoffee.com/syedusman"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" height="44" alt="Buy me a coffee" /></a>
 
 ## License
 
