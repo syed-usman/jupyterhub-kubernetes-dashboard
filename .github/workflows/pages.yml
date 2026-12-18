@@ -33,6 +33,12 @@ jobs:
       - name: Build the static demo
         working-directory: frontend
         run: npm ci && npm run build:demo
+      # Visit counting for the public demo only: added here, after the build,
+      # so the dashboard that people install never loads it.
+      - name: Add GoatCounter to the demo
+        run: |
+          sed -i 's#</head>#<script async data-goatcounter="https://syedusman.goatcounter.com/count" src="https://gc.zgo.at/count.js"></script></head>#' frontend/dist-demo/index.html
+          grep -q goatcounter frontend/dist-demo/index.html
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: frontend/dist-demo
